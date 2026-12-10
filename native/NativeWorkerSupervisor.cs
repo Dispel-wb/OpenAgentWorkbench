@@ -231,7 +231,7 @@ namespace ClaudeCodeWorkbench
             if (brokerEnabled)
             {
                 args.Add("--permission-mode"); args.Add("manual");
-                args.Add("--allowedTools"); args.Add("mcp__gui_permissions__approval_prompt");
+                args.Add("--allowedTools"); args.Add(string.IsNullOrEmpty((string)request["imageWorkflowConfig"]) ? "mcp__gui_permissions__approval_prompt" : "mcp__gui_permissions__approval_prompt,mcp__workbench_images__generate_image");
                 args.Add("--permission-prompt-tool"); args.Add("mcp__gui_permissions__approval_prompt");
                 if (permissionMode == "scoped")
                 {

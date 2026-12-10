@@ -48,6 +48,7 @@ foreach ($file in @('.gitignore','LICENSE','README.md','SECURITY.md','CODE_SIGNI
 Copy-PublicFile '.gitattributes'
 Copy-PublicFile 'docs\WINDOWS_SANDBOX_PLAN.md'
 Copy-PublicFile 'docs\VALIDATION_1.0.3.md'
+Copy-PublicFile 'docs\VALIDATION_1.0.4.md'
 Copy-PublicFile 'docs\STARTUP_REVIEW_2026_10_25.md'
 # Evidence must be explicitly reviewed and sanitized before placing it here.
 $evidenceRoot = Join-Path $resolvedSource 'release-evidence'

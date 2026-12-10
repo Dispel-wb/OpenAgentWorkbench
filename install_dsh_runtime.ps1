@@ -11,6 +11,8 @@ if([IO.Path]::GetFullPath($source) -ne [IO.Path]::GetFullPath($target)){
     Copy-Item -LiteralPath (Join-Path $source 'package.json'),(Join-Path $source 'package-lock.json') -Destination $target -Force
 }
 # A dedicated dependency directory: never run npm ci at the app or workspace root.
+& npm.cmd audit --package-lock-only --omit=dev --audit-level=high --prefix $target
+if($LASTEXITCODE -ne 0){throw 'Dependency advisory check failed or unavailable; runtime installation was not started.'}
 & npm ci --prefix $target --legacy-peer-deps --ignore-scripts --no-audit --no-fund
 if($LASTEXITCODE -ne 0){throw 'Locked DSHarness runtime installation failed.'}
 $entry=Join-Path $target 'node_modules\@deepseek-ai\dsh\lib\bin.js'

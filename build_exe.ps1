@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidateSet('Local','OpenSource')][string]$Edition = 'Local',
     [string]$VisualStudioRoot = '',
     [string]$WebViewLibraryRoot = '',
@@ -114,6 +114,10 @@ if (-not $isOpenSource) {
     $resources[(Join-Path $root 'static\assets\mascot-key.png')] = 'static.assets.mascot-key.png'
     $resources[(Join-Path $root 'static\assets\mascot-original.png')] = 'static.assets.mascot-original.png'
 }
+foreach ($runtime in @('pi','dsh')) {
+    foreach ($name in @('package.json','package-lock.json')) { $resources[(Join-Path $root "runtimes/$runtime/$name")] = "runtime.$runtime.$name" }
+}
+$resources[(Join-Path $root 'runtimes/pi/workbench-policy.mjs')] = 'runtime.pi.workbench-policy.mjs'
 foreach ($entry in $resources.GetEnumerator()) {
     $arguments += "/resource:$($entry.Key),$($entry.Value)"
 }

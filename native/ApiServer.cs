@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -193,6 +193,7 @@ namespace ClaudeCodeWorkbench
                 routePath = path;
                 var method = context.Request.HttpMethod.ToUpperInvariant();
                 metrics = NativeMetrics.BeginRequest(method, path);
+                if (path == "/api/workflow/image/generate" && method == "POST") { await WorkflowGenerateImage(context); return; }
                 if (path.StartsWith("/api/", StringComparison.Ordinal) && context.Request.Headers["X-Desktop-Secret"] != _secret)
                 {
                     await WriteJsonAsync(context.Response, new JObject { ["error"] = "Forbidden" }, 403);
@@ -221,6 +222,8 @@ namespace ClaudeCodeWorkbench
                 if (path.StartsWith("/adapter/", StringComparison.Ordinal)) { await HandleAdapter(context, path, method); return; }
                 if (method == "GET" && path == "/api/ping") { await Ok(context.Response); return; }
                 if (method == "GET" && path == "/api/persistence/health") { await WriteJsonAsync(context.Response, _eventStore.Health()); return; }
+                if (method == "GET" && path == "/api/workbench/runtime/setup") { await WriteJsonAsync(context.Response, RuntimeSetup.Catalog()); return; }
+                if (method == "POST" && path == "/api/workbench/runtime/setup") { var setup = JsonUtil.ObjectOrEmpty(await ReadBody(context.Request)); if (_jobs.Values.Any(job => job.IsActive)) { await WriteJsonAsync(context.Response, new JObject { ["error"] = "有任务正在运行，请结束后再安装运行环境。" }, 409); return; } await WriteJsonAsync(context.Response, RuntimeSetup.Start((string)setup["id"], (bool?)setup["accepted"] == true)); return; }
                 if (method == "GET" && path == "/api/bootstrap") { await Bootstrap(context.Response, HttpQuery.Get(context.Request, "startup") == "1"); return; }
                 if (method == "POST" && path == "/api/settings") { SaveNormalizedSettings(JsonUtil.ObjectOrEmpty(await ReadBody(context.Request))); await Ok(context.Response); return; }
                 if (method == "GET" && path == "/api/providers") { await WriteJsonAsync(context.Response, _providers.AllPublic()); return; }
@@ -564,6 +567,7 @@ namespace ClaudeCodeWorkbench
         private async Task PreviewContext(HttpListenerContext context)
         {
             var payload = JsonUtil.ObjectOrEmpty(await ReadBody(context.Request));
+            if (string.IsNullOrWhiteSpace((string)payload["workerHarness"]) || (string)payload["workerHarness"] == "auto") payload["workerHarness"] = AgentWorkerSdk.SelectedHarness(payload);
             var compatibilityError = AgentWorkerSdk.CompatibilityError(payload);
             if (compatibilityError.Length > 0) { await WriteJsonAsync(context.Response, new JObject { ["error"] = compatibilityError, ["code"] = "worker_capability_unsupported" }, 400); return; }
             string model;
@@ -1510,6 +1514,7 @@ namespace ClaudeCodeWorkbench
             var reusableJob = idleSessionWorkers.FirstOrDefault(value =>
             {
                 var previous = JsonUtil.Read(value.RequestPath, new JObject()) as JObject ?? new JObject();
+                if ((bool?)payload["imageWorkflow"]?["enabled"] == true || previous["imageWorkflowConfig"] != null) return false;
                 return string.Equals((string)previous["reuseFingerprint"] ?? "", reuseFingerprint, StringComparison.Ordinal);
             });
             foreach (var stale in idleSessionWorkers.Where(value => value != reusableJob)) RetireIdleWorker(stale);
@@ -1585,6 +1590,7 @@ namespace ClaudeCodeWorkbench
                 ["attachments"] = new JArray(attachments), ["addDirs"] = new JArray(addDirs),
                 ["skillIndexPath"] = Path.Combine(runDir, "skill-index.json"), ["matchedSkills"] = skillCatalog["matched"] == null ? new JArray() : skillCatalog["matched"].DeepClone(),
                 ["trustedInstructionPath"] = trustedInstructionText.Length > 0 ? trustedInstructionPath : "",
+                ["directToolsAvailable"] = (bool?)provider["capabilities"]?["models"]?[model]?["tools"] != false,
                 ["trustedInstructionSources"] = prepared.TrustedInstructionSources.DeepClone(),
                 ["workspaceMemories"] = new JArray(prepared.WorkspaceMemories.OfType<JObject>().Select(memory => new JObject
                 {
@@ -1639,6 +1645,7 @@ namespace ClaudeCodeWorkbench
                 _eventStore.RecordArtifact(sessionId, id, "attachment", attachment, GuessMimeType(attachment), new JObject { ["source"] = "path-reference" });
             }
             ConfigurePermissionBroker(request, runDir, id);
+            ConfigureWorkflowImages(request, payload, runDir, id);
             JObject mcpRuntime;
             try
             {
@@ -2791,7 +2798,7 @@ namespace ClaudeCodeWorkbench
         private void ConfigurePermissionBroker(JObject request, string runDir, string jobId)
         {
             var core = (string)request["workerHarness"] ?? "claude";
-            if (core == "codex" || core == "dsh" || core == "pi")
+            if (core == "api" || core == "codex" || core == "dsh" || core == "pi" || AcpWorkerCatalog.Contains(core))
             {
                 request["permissionBrokerEnabled"] = false;
                 request["permissionMcpConfig"] = "";
@@ -2954,6 +2961,7 @@ namespace ClaudeCodeWorkbench
                     prepared.Add(Tuple.Create(bytes, ImageExtension(bytes), item));
                 }
                 if (prepared.Count == 0) throw new InvalidDataException("图像接口没有返回图片");
+                if (job.WorkflowImage && prepared.Count != 1) throw new InvalidDataException("工作流仅授权生成一张图片，服务返回数量不符。");
                 lock (job.StateGate)
                 {
                     cancellation.ThrowIfCancellationRequested();
@@ -3830,6 +3838,7 @@ namespace ClaudeCodeWorkbench
             private string _pending = "";
             public string Id;
             public string Kind;
+            public bool WorkflowImage;
             public string SessionId;
             public string Workspace;
             public string Model;
@@ -3839,7 +3848,7 @@ namespace ClaudeCodeWorkbench
             public bool Persistent;
             public Process Process;
             public NativeWorkerHandle Worker;
-            public CancellationTokenSource Cancellation;
+            public CancellationTokenSource Cancellation = new CancellationTokenSource();
             public string RunDir;
             public string RequestPath;
             public string OutputPath;

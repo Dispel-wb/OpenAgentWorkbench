@@ -99,6 +99,8 @@ jobs:
           .\tests\transcript-role-selftest.ps1 -Executable $exe
           .\tests\core-continuation-selftest.ps1 -Executable $exe
           .\tests\host-exit-isolation-selftest.ps1 -Executable $exe
+          .\tests\workflow-consent-selftest.ps1 -Executable $exe
+          .\tests\workflow-image-integration.ps1 -Executable $exe -OutputDir .\dist\ci\workflow-image
           .\tests\core-continuation-integration.ps1 -Executable $exe
           .\tests\probe-cache-selftest.ps1 -Executable $exe
           # Real window visibility, native dialogs, cold-frame screenshots, signed packages,

@@ -60,6 +60,12 @@ namespace ClaudeCodeWorkbench
             var threadId = ((string)state["threadId"] ?? "").Trim();
             var permission = PermissionModeContract.Normalize((string)config["permissionMode"]);
             var arguments = new List<string>();
+            var imageMcp = config["workflowImageMcp"] as JObject;
+            if (imageMcp != null) {
+                arguments.Add("-c"); arguments.Add("mcp_servers.workbench_images.command=" + JsonConvert.SerializeObject((string)imageMcp["command"]));
+                arguments.Add("-c"); arguments.Add("mcp_servers.workbench_images.args=" + imageMcp["args"].ToString(Formatting.None));
+                arguments.Add("-c"); arguments.Add("mcp_servers.workbench_images.tool_timeout_sec=660");
+            }
             // Current Codex exposes the approval policy as a root option, while
             // sandbox remains an `exec` option. Root options must precede `exec`.
             if (!PermissionModeContract.IsFullAccess(permission))

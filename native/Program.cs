@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -16,11 +16,11 @@ using Newtonsoft.Json.Linq;
 [assembly: AssemblyTitle(ClaudeCodeWorkbench.EditionInfo.ProductName)]
 [assembly: AssemblyProduct(ClaudeCodeWorkbench.EditionInfo.ProductName)]
 #if OPEN_SOURCE
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyFileVersion("1.0.4.0")]
 #else
-[assembly: AssemblyVersion("6.4.24.0")]
-[assembly: AssemblyFileVersion("6.4.24.0")]
+[assembly: AssemblyVersion("6.4.26.0")]
+[assembly: AssemblyFileVersion("6.4.26.0")]
 #endif
 [assembly: AssemblyInformationalVersion(ClaudeCodeWorkbench.EditionInfo.ContractVersion)]
 
@@ -202,6 +202,8 @@ namespace ClaudeCodeWorkbench
                 AppPaths.Initialize(); Environment.ExitCode = NativeHostWatchdog.Run(); return;
             }
 
+            if (args != null && args.Length == 2 && args[0] == "--workflow-image-mcp") { WorkflowImageMcp.Run(args[1]); return; }
+            if (args != null && args.Length == 2 && args[0] == "--direct-api-worker") { Environment.ExitCode = DirectApiWorker.Run(args[1]); return; }
             Bootstrap.ExtractNativeLoader();
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
             Application.EnableVisualStyles();

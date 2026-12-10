@@ -11,6 +11,8 @@ if([IO.Path]::GetFullPath($source) -ne [IO.Path]::GetFullPath($target)){
     Copy-Item -LiteralPath (Join-Path $source 'package.json'),(Join-Path $source 'package-lock.json'),(Join-Path $source 'workbench-policy.mjs') -Destination $target -Force
 }
 # npm ci replaces only this dedicated runtime's node_modules, never the workspace.
+& npm.cmd audit --package-lock-only --omit=dev --audit-level=high --prefix $target
+if($LASTEXITCODE -ne 0){throw 'Dependency advisory check failed or unavailable; runtime installation was not started.'}
 & npm.cmd ci --prefix $target --ignore-scripts --no-audit --no-fund
 if($LASTEXITCODE -ne 0){throw 'Locked Pi runtime installation failed.'}
 $entry=Join-Path $target 'node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js'

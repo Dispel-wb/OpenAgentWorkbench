@@ -24,6 +24,7 @@ namespace ClaudeCodeWorkbench
 
         internal static JObject Capabilities(string harness)
         {
+            if (harness == "api") return new JObject { ["transport"] = "built-in-api", ["resume"] = "persisted-messages", ["liveSteering"] = false, ["workbenchInteractiveApproval"] = false, ["workbenchToolFilter"] = false, ["processTreeCancellation"] = true, ["workflowImages"] = true, ["supportedPermissionModes"] = new JArray("readonly", "plan", "edit", "agent", "full"), ["scope"] = "workspace-only-no-shell" };
             if (AcpWorkerCatalog.Contains(harness)) return new JObject {
                 ["contractId"] = ContractId, ["eventProtocol"] = Protocol, ["transport"] = "acp-json-rpc",
                 ["resume"] = "negotiated-load-session", ["liveSteering"] = false, ["workbenchInteractiveApproval"] = false,
@@ -43,6 +44,12 @@ namespace ClaudeCodeWorkbench
         internal static AgentWorkerLaunch Resolve(JObject request, string runDirectory)
         {
             var requested = SelectedHarness(request);
+            if (requested == "api") {
+                request["directApiStatePath"] = SessionStatePath("api", (string)request["sessionId"] ?? "");
+                var directConfig = Path.Combine(runDirectory, "direct-api-worker.json");
+                JsonUtil.WriteAtomic(directConfig, request);
+                return new AgentWorkerLaunch { Harness = "api", Executable = System.Windows.Forms.Application.ExecutablePath, Arguments = new List<string> { "--direct-api-worker", directConfig } };
+            }
             if (AcpWorkerCatalog.Contains(requested)) return AcpWorkerCatalog.Resolve(requested, request, runDirectory);
             if (requested == "claude")
             {
@@ -85,6 +92,7 @@ namespace ClaudeCodeWorkbench
                 JsonUtil.WriteAtomic(configPath, new JObject
                 {
                     ["schemaVersion"] = 1, ["harness"] = "codex", ["protocol"] = Protocol,
+                    ["workflowImageMcp"] = request["workflowImageMcp"]?.DeepClone(),
                     ["executable"] = executable, ["cliVersion"] = cliVersion, ["workspace"] = request["workspace"], ["model"] = request["workerModel"],
                     ["permissionMode"] = request["permissionMode"], ["sessionId"] = request["sessionId"],
                     ["addDirs"] = request["addDirs"]?.DeepClone() ?? new JArray(),
@@ -174,13 +182,27 @@ namespace ClaudeCodeWorkbench
         {
             var requested = ((string)request?["workerHarness"] ?? ConfiguredHarness()).Trim().ToLowerInvariant();
             if (requested.Length == 0 || requested == "auto")
-                return NativeWorkerHandle.FindClaudeExecutable().Length > 0 ? "claude" : FindCodexExecutable().Length > 0 ? "codex" : "unavailable";
+                {
+                var remembered = (string)Settings()["lastWorkerHarness"] ?? "";
+                if (remembered == "api" || remembered == "codex" && FindCodexExecutable().Length > 0 || remembered == "claude" && NativeWorkerHandle.FindClaudeExecutable().Length > 0 || remembered == "pi" && FindPiEntry().Length > 0 && FindNodeExecutable().Length > 0 || remembered == "dsh" && FindDshEntry().Length > 0 && FindNodeExecutable().Length > 0 || AcpWorkerCatalog.Contains(remembered) && AcpWorkerCatalog.Find(remembered).Length > 0) return remembered;
+                if (remembered.Length > 0) return "unavailable";
+                // A user-selected path is explicit configuration; finding another CLI is not account consent.
+                var explicitClaude = Environment.GetEnvironmentVariable("CLAUDE_GUI_CLAUDE_EXE") ?? (string)Settings()["claudeExecutable"];
+                if (!string.IsNullOrWhiteSpace(explicitClaude) && NativeWorkerHandle.FindClaudeExecutable().Length > 0) return "claude";
+                return "api";
+                }
             return requested;
         }
 
         internal static string CompatibilityError(JObject request)
         {
             var harness = SelectedHarness(request);
+            if (harness == "unavailable") return "上次选择的执行方式当前不可用，请在运行环境与工具中重新选择。";
+            if ((bool?)request["imageWorkflow"]?["enabled"] == true && (!new[] { "api", "claude", "codex" }.Contains(harness) || !new[] { "edit", "agent", "full" }.Contains((string)request["permissionMode"]))) return "当前生图工具需要支持该能力的核心及工作区编辑权限。";
+            if (harness == "api") {
+                if ((request["attachments"] as JArray)?.Count > 0 || new[] { "manual", "scoped" }.Contains((string)request["permissionMode"]) || (request["disallowedTools"] as JArray)?.Count > 0) return "直接使用 API 支持工作区文件操作；附件、逐次审批和自定义工具名单尚未接入。";
+                return "";
+            }
             if (AcpWorkerCatalog.Contains(harness))
             {
                 if (!PermissionModeContract.IsFullAccess((string)request["permissionMode"]) ||
@@ -223,7 +245,7 @@ namespace ClaudeCodeWorkbench
             var configured = ConfiguredHarness();
             var selected = SelectedHarness(request);
             var acp = new JArray(AcpWorkerCatalog.Ids.Select(id => AcpWorkerCatalog.Diagnostics(id, probe && (!selectedOnly || target == id))));
-            var available = selected == "claude" ? ((bool?)claude["available"] ?? false)
+            var available = selected == "api" ? true : selected == "claude" ? ((bool?)claude["available"] ?? false)
                 : selected == "codex" ? ((bool?)codex["available"] ?? false)
                 : selected == "dsh" ? ((bool?)dsh["available"] ?? false)
                 : selected == "pi" ? ((bool?)pi["available"] ?? false)
@@ -235,7 +257,7 @@ namespace ClaudeCodeWorkbench
             {
                 ["schemaVersion"] = 1, ["protocol"] = Protocol, ["configured"] = configured, ["selected"] = selected,
                 ["capabilities"] = Capabilities(selected),
-                ["available"] = available, ["claude"] = claude, ["codex"] = codex, ["dsh"] = dsh, ["pi"] = pi, ["acp"] = acp,
+                ["available"] = available, ["choices"] = RuntimeChoices.Build(claude, codex, dsh, pi, acp), ["claude"] = claude, ["codex"] = codex, ["dsh"] = dsh, ["pi"] = pi, ["acp"] = acp,
                 ["custom"] = new JArray(CustomWorkers().OfType<JObject>().Select(item => new JObject
                 {
                     ["id"] = item["id"], ["name"] = item["name"] ?? item["id"], ["protocol"] = item["protocol"],
@@ -340,6 +362,7 @@ namespace ClaudeCodeWorkbench
         internal static string FindDshEntry()
         {
             var candidates = new List<string> { (string)Settings()["dshEntry"], Environment.GetEnvironmentVariable("CLAUDE_GUI_DSH_ENTRY"),
+                Path.Combine(RuntimeChoices.ManagedRoot, "runtimes", "dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
                 Path.Combine(AppContext.BaseDirectory, "runtimes", "dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
                 Path.Combine(AppPaths.ClaudeRoot, "runtimes", "dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") };
@@ -353,8 +376,20 @@ namespace ClaudeCodeWorkbench
         internal static string FindPiEntry()
         {
             var relative = Path.Combine("runtimes", "pi", "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
-            var candidates = new[] { (string)Settings()["piEntry"], Environment.GetEnvironmentVariable("CLAUDE_GUI_PI_ENTRY"),
-                Path.Combine(AppContext.BaseDirectory, relative), Path.Combine(AppPaths.ClaudeRoot, relative) };
+            var candidates = new List<string> { (string)Settings()["piEntry"], Environment.GetEnvironmentVariable("CLAUDE_GUI_PI_ENTRY"), Path.Combine(RuntimeChoices.ManagedRoot, relative), Path.Combine(AppContext.BaseDirectory, relative), Path.Combine(AppPaths.ClaudeRoot, relative) };
+            var roots = new List<string> { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "node_modules"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "pnpm", "global", "5", "node_modules") };
+            foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+                if (!string.IsNullOrWhiteSpace(directory)) roots.Add(Path.Combine(directory.Trim().Trim('"'), "node_modules"));
+            foreach (var global in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var package = Path.Combine(global, "@earendil-works", "pi-coding-agent");
+                var manifest = JsonUtil.Read(Path.Combine(package, "package.json"), new JObject()) as JObject ?? new JObject();
+                var bin = manifest["bin"]; var entry = bin?.Type == JTokenType.String ? (string)bin : (string)bin?["pi"];
+                if (!string.IsNullOrWhiteSpace(entry)) {
+                    var full = SafeFullPath(Path.Combine(package, entry));
+                    if (full.StartsWith(Path.GetFullPath(package).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) candidates.Add(full);
+                }
+            }
             return candidates.Select(SafeFullPath).FirstOrDefault(IsExistingExecutable) ?? "";
         }
 
@@ -408,7 +443,7 @@ namespace ClaudeCodeWorkbench
 
         internal static string FindNodeExecutable()
         {
-            var candidates = new List<string> { (string)Settings()["nodeExecutable"], Environment.GetEnvironmentVariable("CLAUDE_GUI_NODE_EXE"), Path.Combine(AppContext.BaseDirectory, "node.exe") };
+            var candidates = new List<string> { (string)Settings()["nodeExecutable"], Environment.GetEnvironmentVariable("CLAUDE_GUI_NODE_EXE"), Path.Combine(AppContext.BaseDirectory, "node.exe"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "nodejs", "node.exe") };
             foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
                 if (!string.IsNullOrWhiteSpace(directory)) candidates.Add(Path.Combine(directory.Trim().Trim('"'), "node.exe"));
             return candidates.Select(SafeFullPath).FirstOrDefault(IsExistingExecutable) ?? "";

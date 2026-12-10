@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.4 — Workflow image tools and simpler setup, 2026-12-11
+
+- Add a built-in OpenAI-compatible API agent for conversations and workspace-scoped text files without a CLI; reject protected state paths, links and ungranted operations, and write files atomically.
+- Generate images as task tools, return project artifacts and continue the original conversation; separate text/image services, enforce per-run grants, quotas, idempotency and cancellation, and show image cards in chat.
+- Keep image tools off when migrating an old studio selection. Expose Claude/Codex MCP image wiring as experimental rather than claiming real-CLI validation.
+- Show core discovery state and effective capabilities, move protocols and manual paths into details, add Antigravity discovery, and avoid silently switching account channels when configuration is missing.
+- Add a dedicated runtime setup area with official source/license information, guarded Node/Git installation and locked Pi/DSH installation. Refuse high/critical or unavailable dependency audits; do not automatically install commercial CLIs.
+- Retain Pi 1.0.1 and DSH 0.1.2-alpha.5 while overriding cross-spawn to 7.1.1, ws to 8.23.0 and Pi minimatch to 11.0.8. High/critical dependency audit findings are zero in this snapshot; low/moderate findings remain documented.
+
 ## 1.0.3 — Source and Store submission candidate, 2026-12-10
 
 - Hide the tray icon of isolated test Hosts so they cannot be confused with a normal background instance; retain the normal tray and record explicit tray/update exit origins.

@@ -84,9 +84,14 @@ namespace ClaudeCodeWorkbench
             long schemaVersion;
             if (version != null && (version.Type != JTokenType.Integer || !long.TryParse(version.ToString(), out schemaVersion) || schemaVersion != 1)) throw new ArgumentException("不支持的设置 schemaVersion");
             result["schemaVersion"] = 1;
+            // The old image selector opened a studio; it was not consent for an agent API tool.
+            if ((int?)result["workflowImageConsentVersion"] != 1) {
+                result["imageModel"] = "disabled"; result["imageLimit"] = 1; result["workflowImageConsentVersion"] = 1;
+            }
+            EnsureIntegerSetting(result, "imageLimit", 1, 1, 4);
             EnsureIntegerSetting(result, "maxConcurrentWorkers", 4, 1, 16);
             EnsureIntegerSetting(result, "maxTurns", 100, 10, 500);
-            if (result["workerHarness"] == null || string.IsNullOrWhiteSpace((string)result["workerHarness"])) result["workerHarness"] = "auto";
+            if (result["workerHarness"] == null || string.IsNullOrWhiteSpace((string)result["workerHarness"])) result["workerHarness"] = "api";
             if (result["permissionMode"] == null) result["permissionMode"] = "agent";
             if (result["effort"] == null) result["effort"] = "high";
             return result;

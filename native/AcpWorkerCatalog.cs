@@ -13,15 +13,17 @@ namespace ClaudeCodeWorkbench
     // Explicit built-in launch profiles. Installed CLIs retain ownership of their account configuration.
     internal static class AcpWorkerCatalog
     {
-        internal static readonly string[] Ids = { "gemini", "qwen", "opencode", "kimi", "grok", "trae" };
+        internal static readonly string[] Ids = { "antigravity", "gemini", "qwen", "opencode", "kimi", "grok", "trae" };
         internal static bool Contains(string id) { return Ids.Contains(id); }
         internal static string Find(string id)
         {
             var settings = JsonUtil.Read(AppPaths.SettingsFile, new JObject()) as JObject ?? new JObject();
             var candidates = new List<string> { (string)settings[id + "Executable"], Environment.GetEnvironmentVariable("WORKBENCH_" + id.ToUpperInvariant() + "_EXE") };
             foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-                if (!string.IsNullOrWhiteSpace(dir)) candidates.Add(Path.Combine(dir.Trim().Trim('"'), (id == "trae" ? "traecli" : id) + ".exe"));
-            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", (id == "trae" ? "traecli" : id) + ".exe"));
+                if (!string.IsNullOrWhiteSpace(dir)) candidates.Add(Path.Combine(dir.Trim().Trim('"'), (id == "antigravity" ? "agy" : id == "trae" ? "traecli" : id) + ".exe"));
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", (id == "antigravity" ? "agy" : id == "trae" ? "traecli" : id) + ".exe"));
+            if (id == "grok") candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok", "bin", "grok.exe"));
+            if (id == "antigravity") candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".antigravity", "bin", "agy.exe"));
             var package = id == "gemini" ? "@google/gemini-cli" : id == "qwen" ? "@qwen-code/qwen-code" : id == "kimi" ? "@moonshot-ai/kimi-code" : "";
             if (package.Length > 0)
             {
@@ -32,7 +34,7 @@ namespace ClaudeCodeWorkbench
                 if (!string.IsNullOrEmpty(entry))
                 {
                     var resolved = SafePath(Path.Combine(root, entry));
-                    if (resolved.StartsWith(Path.GetFullPath(root).TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) candidates.Add(resolved);
+                    if (resolved.StartsWith(Path.GetFullPath(root).TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) candidates.Insert(2, resolved);
                 }
             }
             if (id == "opencode") foreach (var platformPackage in new[] { "opencode-windows-x64", "opencode-windows-x64-baseline", "opencode-windows-arm64" })
@@ -126,6 +128,7 @@ namespace ClaudeCodeWorkbench
 
         internal static string[] Arguments(string id, string help)
         {
+            if (id == "antigravity" && Regex.IsMatch(help, @"\bacp\b")) return new[] { "acp" };
             if (id == "gemini" || id == "qwen")
             {
                 if (Regex.IsMatch(help, @"(?<![\w-])--acp\b")) return new[] { "--acp" };

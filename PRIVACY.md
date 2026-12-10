@@ -13,6 +13,7 @@ Network requests occur only for features the user configures or invokes, includi
 - requests to a selected AI provider or compatible endpoint;
 - CLI, MCP server, Skill, plugin, or extension operations selected by the user;
 - catalog description refreshes and downloads;
+- runtime package downloads and dependency advisory checks when the user chooses to install a component;
 - checks or staged downloads from a configured update manifest;
 - links the user chooses to open.
 
