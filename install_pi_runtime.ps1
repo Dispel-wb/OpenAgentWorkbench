@@ -8,7 +8,7 @@ $version=& $node --version
 if([version]$version.TrimStart('v') -lt [version]'22.19.0'){throw 'Pi requires Node.js 22.19 or newer.'}
 [IO.Directory]::CreateDirectory($target)|Out-Null
 if([IO.Path]::GetFullPath($source) -ne [IO.Path]::GetFullPath($target)){
-    Copy-Item -LiteralPath (Join-Path $source 'package.json'),(Join-Path $source 'package-lock.json') -Destination $target -Force
+    Copy-Item -LiteralPath (Join-Path $source 'package.json'),(Join-Path $source 'package-lock.json'),(Join-Path $source 'workbench-policy.mjs') -Destination $target -Force
 }
 # npm ci replaces only this dedicated runtime's node_modules, never the workspace.
 & npm.cmd ci --prefix $target --ignore-scripts --no-audit --no-fund

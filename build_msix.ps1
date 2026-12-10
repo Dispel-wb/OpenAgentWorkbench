@@ -1,18 +1,20 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$Executable,
     [string]$OutputPath = '',
-    [string]$Version = '1.0.0.0',
+    [string]$Version = '',
     [string]$IdentityName = 'OpenAgentWorkbench.UnsignedTest',
     [string]$Publisher = 'CN=OpenAgentWorkbench Development, OID.2.25.311729368913984317654407730594956997722=1',
     [string]$PublisherDisplayName = 'Open Agent Workbench',
     [string]$PythonPath = '',
-    [switch]$StoreSubmission
+    [switch]$StoreSubmission,
+    [string]$MakeAppxPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sourceExe = [IO.Path]::GetFullPath($Executable)
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) { throw "Executable does not exist: $sourceExe" }
+if (-not $Version) { $Version = [Diagnostics.FileVersionInfo]::GetVersionInfo($sourceExe).FileVersion }
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'MSIX version must contain four numeric parts, for example 1.0.0.0.' }
 if ($IdentityName -notmatch '^[A-Za-z0-9.-]{3,50}$') { throw 'IdentityName must be 3-50 ASCII letters, digits, periods, or hyphens.' }
 if ([string]::IsNullOrWhiteSpace($Publisher) -or [string]::IsNullOrWhiteSpace($PublisherDisplayName)) { throw 'Publisher values cannot be empty.' }
@@ -32,6 +34,11 @@ function Find-Python {
 }
 
 function Find-MakeAppx {
+    if ($MakeAppxPath) {
+        $explicit = [IO.Path]::GetFullPath($MakeAppxPath)
+        if (-not (Test-Path -LiteralPath $explicit -PathType Leaf)) { throw "MakeAppx executable not found: $explicit" }
+        return $explicit
+    }
     $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
     $candidate = Get-ChildItem -LiteralPath $kits -Directory -ErrorAction SilentlyContinue |
         Sort-Object { try { [Version]$_.Name } catch { [Version]'0.0' } } -Descending |
@@ -62,8 +69,8 @@ try {
     $sourceHash = (Get-FileHash -LiteralPath $sourceExe -Algorithm SHA256).Hash
     if ((Get-FileHash -LiteralPath $packageExe -Algorithm SHA256).Hash -ne $sourceHash) { throw 'EXE hash changed while staging the MSIX package.' }
 
-    $iconSource = Join-Path $root 'build\open-agent.png'
-    if (-not (Test-Path -LiteralPath $iconSource -PathType Leaf)) { $iconSource = Join-Path $root 'static\assets\mascot.png' }
+    $iconSource = Join-Path $root 'static\assets\open-agent-app.png'
+    if (-not (Test-Path -LiteralPath $iconSource -PathType Leaf)) { throw 'OpenAgent brand asset is missing' }
     $assetScript = @'
 from PIL import Image
 import os, sys
@@ -96,21 +103,25 @@ wide.save(os.path.join(target, "Wide310x150Logo.png"), optimize=True)
          IgnorableNamespaces="uap desktop rescap">
   <Identity Name="$(Xml-Escape $IdentityName)" Publisher="$(Xml-Escape $Publisher)" Version="$Version" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Open Agent Workbench</DisplayName>
+    <DisplayName>OpenAgent Workbench</DisplayName>
     <PublisherDisplayName>$(Xml-Escape $PublisherDisplayName)</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
+  <Resources>
+    <Resource Language="en-US" />
+    <Resource Language="zh-CN" />
+  </Resources>
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
   <Applications>
     <Application Id="App" Executable="OpenAgentWorkbench.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Open Agent Workbench" Description="Local desktop workbench for Agent tasks" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+      <uap:VisualElements DisplayName="OpenAgent Workbench" Description="Local desktop workbench for Agent tasks" BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
       <Extensions>
         <desktop:Extension Category="windows.startupTask" Executable="OpenAgentWorkbench.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="OpenAgentWorkbenchHost" Enabled="false" DisplayName="Open Agent Workbench Host" />
+          <desktop:StartupTask TaskId="OpenAgentWorkbenchHost" Enabled="false" DisplayName="OpenAgent Workbench Host" />
         </desktop:Extension>
       </Extensions>
     </Application>

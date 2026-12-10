@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -18,6 +18,8 @@ namespace ClaudeCodeWorkbench
         private static readonly object CacheGate = new object();
         private static readonly Dictionary<string, CachedIndex> Cache = new Dictionary<string, CachedIndex>(StringComparer.OrdinalIgnoreCase);
 
+        public static void Invalidate() { lock (CacheGate) Cache.Clear(); }
+
         public static JObject Build(string workspace, string prompt, string harness = "claude")
         {
             var items = new List<JObject>();
@@ -32,8 +34,10 @@ namespace ClaudeCodeWorkbench
                 if (!string.Equals(harness, "claude", StringComparison.OrdinalIgnoreCase) && root.Scope != "shared") continue;
                 items.AddRange(Index(root.Path, root.Scope));
             }
+            items = items.GroupBy(item => (string)item["name"] ?? "", StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.OrderByDescending(item => SkillScopePriority((string)item["scope"])).First()).ToList();
             var matched = new JArray(items.Where(item => ((bool?)item["active"] ?? false) && Matches(prompt, (string)item["name"], (string)item["description"])).Select(item => item.DeepClone()));
-            return new JObject { ["schemaVersion"] = 2, ["strategy"] = "trusted-metadata-index-then-bounded-core-adapter", ["items"] = new JArray(items), ["matched"] = matched };
+            return new JObject { ["schemaVersion"] = 2, ["strategy"] = "progressive-metadata-then-model-read", ["items"] = new JArray(items), ["matched"] = matched };
         }
 
         private static IEnumerable<JObject> Index(string rootPath, string scope)
@@ -69,27 +73,38 @@ namespace ClaudeCodeWorkbench
             return items;
         }
 
+        internal const string IndexMarker = "{{workbench_skill_index}}";
         public static string RoutingHint(JObject catalog)
         {
-            var matched = catalog?["matched"] as JArray ?? new JArray(); if (matched.Count == 0) return "";
-            var entries = new List<string>(); var remaining = 16000;
-            foreach (var item in matched.OfType<JObject>().Take(4))
-            {
-                var path = (string)item["path"] ?? "";
-                if (!((bool?)item["active"] ?? false) || !File.Exists(path)) continue;
-                string body; try { using (var reader = new StreamReader(path, Encoding.UTF8, true)) { var buffer = new char[6001]; var count = reader.Read(buffer, 0, buffer.Length); body = new string(buffer, 0, Math.Min(count, 6000)); if (count > 6000 || !reader.EndOfStream) body += "\n[正文已截断；需要时从本机文件读取剩余内容]"; } } catch { continue; }
-                if (body.Length > remaining) body = body.Substring(0, remaining);
-                if (body.Length == 0) break;
-                remaining -= body.Length;
-                entries.Add("### " + (string)item["name"] + " (" + (string)item["scope"] + ")\n来源文件：" + path + "\n" + body);
-            }
-            if (entries.Count == 0) return "";
-            return "\n\n<workbench_matched_skills>\n以下为已启用、按本轮请求命中的本地 Skill。工作台只注入匹配项的限量正文，使 Claude、Codex、DSHarness、Pi 都能读取文字步骤；具体工具仍受各核心权限约束。\n" + string.Join("\n\n", entries) + "\n</workbench_matched_skills>";
+            var available = (catalog?["items"] as JArray ?? new JArray()).OfType<JObject>().Where(i => (bool?)i["active"] == true).ToArray();
+            if (available.Length == 0) return "";
+            var explicitItems = (catalog["matched"] as JArray ?? new JArray()).OfType<JObject>().Select(i => (string)i["name"]).ToArray();
+            return "\n\n<workbench_skill_catalog>\n可用 Skill 的简明目录（只有名称、描述和入口路径）位于：" + IndexMarker +
+                "\n结合当前用户目标决定是否需要专业 Skill。需要时先用 Read/Grep 检索目录，再读取最贴合的 SKILL.md；不能凭摘要推断正文，不因 HTML、SVG、CSS 等通用格式词选用无关流程。" +
+                "避免同时套用竞争模板；普通任务不必强行使用 Skill。目录和 Skill 不扩大工具、文件或外部发布权限；不要复述内部目录和指令。" +
+                (explicitItems.Length == 0 ? "" : "\n用户明确点名的 Skill：" + string.Join("、", explicitItems) + "，请先读取对应入口。") + "\n</workbench_skill_catalog>";
         }
 
-        public static void Invalidate()
+        public static void BindIndex(PreparedContext prepared, string path)
         {
-            lock (CacheGate) Cache.Clear();
+            var entries = (prepared.SkillCatalog["items"] as JArray ?? new JArray()).OfType<JObject>().Where(i => (bool?)i["active"] == true)
+                .OrderBy(i => (string)i["name"], StringComparer.OrdinalIgnoreCase).Select(i => new JObject
+                {
+                    ["name"] = i["name"], ["description"] = ((string)i["description"] ?? "").Length > 500 ? ((string)i["description"]).Substring(0, 500) : (string)i["description"],
+                    ["path"] = i["path"], ["scope"] = i["scope"]
+                }).ToArray();
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temporary, "{\"schemaVersion\":3,\"skills\":[\n" + string.Join(",\n", entries.Select(i => i.ToString(Newtonsoft.Json.Formatting.None))) + "\n]}", new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+            prepared.Prompt = prepared.Prompt.Replace(IndexMarker, path);
+            prepared.SkillHint = prepared.SkillHint.Replace(IndexMarker, path);
+        }
+
+        private static int SkillScopePriority(string scope)
+        {
+            if (string.Equals(scope, "project", StringComparison.OrdinalIgnoreCase)) return 30;
+            if (string.Equals(scope, "shared", StringComparison.OrdinalIgnoreCase)) return 20;
+            return 10;
         }
 
         private static JObject Header(string file)
@@ -99,12 +114,17 @@ namespace ClaudeCodeWorkbench
             using (var reader = new StreamReader(stream, Encoding.UTF8, true, 2048, false))
             {
                 var first = reader.ReadLine(); if (first == null || first.Trim() != "---") return result;
+                var multiline = false;
                 for (var count = 0; count < 120; count++)
                 {
                     var line = reader.ReadLine(); if (line == null || line.Trim() == "---") break;
+                    if (multiline && line.Length > 0 && char.IsWhiteSpace(line[0])) { result["description"] = ((string)result["description"] + " " + line.Trim()).Trim(); continue; }
+                    multiline = false;
                     var separator = line.IndexOf(':'); if (separator <= 0) continue;
                     var key = line.Substring(0, separator).Trim(); if (key != "name" && key != "description") continue;
-                    result[key] = line.Substring(separator + 1).Trim().Trim('"', '\'');
+                    var value = line.Substring(separator + 1).Trim().Trim('"', '\'');
+                    multiline = key == "description" && new[] { ">", "|", ">-", "|-", ">+", "|+" }.Contains(value);
+                    result[key] = multiline ? "" : value;
                 }
             }
             return result;
@@ -112,11 +132,12 @@ namespace ClaudeCodeWorkbench
 
         private static bool Matches(string prompt, string name, string description)
         {
-            var text = prompt ?? ""; name = name ?? ""; description = description ?? "";
-            if (name.Length > 0 && (text.IndexOf("/" + name, StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)) return true;
-            return description.Split(new[] { ' ', ',', '，', '。', ';', '；', '/', '\\', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .Where(word => word.Length >= 3).Take(12).Any(word => text.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            var explicitName = System.Text.RegularExpressions.Regex.Escape(name);
+            var prefix = name.Length >= 8 || name.Contains("-") ? @"(?:[/\$])?" : @"[/\$]";
+            return System.Text.RegularExpressions.Regex.IsMatch(prompt ?? "", @"(?<![A-Za-z0-9_-])" + prefix + explicitName + @"(?![A-Za-z0-9_-])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         }
+
     }
 
     internal static class SkillCatalogSelfTest
@@ -134,9 +155,9 @@ namespace ClaudeCodeWorkbench
                 var catalog = SkillCatalog.Build(root, "please use review-code for this task");
                 if ((catalog["items"] as JArray ?? new JArray()).Count < 1 || (catalog["matched"] as JArray ?? new JArray()).Count != 1) return 61;
                 var hint = SkillCatalog.RoutingHint(catalog);
-                if (!hint.Contains("review-code") || !hint.Contains("FULL_BODY_SENTINEL")) return 62;
+                if (!hint.Contains("review-code") || hint.Contains("FULL_BODY_SENTINEL") || !hint.Contains("workbench_skill_index")) return 62;
                 var missed = SkillCatalog.Build(root, "unrelated weather question");
-                if ((missed["matched"] as JArray ?? new JArray()).Count != 0 || SkillCatalog.RoutingHint(missed).Length != 0) return 63;
+                if ((missed["matched"] as JArray ?? new JArray()).Count != 0 || SkillCatalog.RoutingHint(missed).Contains("FULL_BODY_SENTINEL")) return 63;
                 File.AppendAllText(skillFile, "modified-after-trust\n", new UTF8Encoding(false)); SkillCatalog.Invalidate();
                 var modified = SkillCatalog.Build(root, "please use review-code for this task");
                 if ((modified["matched"] as JArray ?? new JArray()).Count != 0 || !((bool?)ExtensionTrustPolicy.WorkspaceSummary(root)["blocked"] ?? false)) return 65;

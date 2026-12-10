@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -16,8 +16,8 @@ using Newtonsoft.Json.Linq;
 [assembly: AssemblyTitle(ClaudeCodeWorkbench.EditionInfo.ProductName)]
 [assembly: AssemblyProduct(ClaudeCodeWorkbench.EditionInfo.ProductName)]
 #if OPEN_SOURCE
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 #else
 [assembly: AssemblyVersion("6.4.24.0")]
 [assembly: AssemblyFileVersion("6.4.24.0")]
@@ -258,14 +258,21 @@ namespace ClaudeCodeWorkbench
         {
             bool created;
             _uiMutex = new Mutex(true, UiMutexName, out created);
-            if (!created) { NativeMethods.ShowExistingWindow(); return; }
+            if (!created)
+            {
+                var existingUi = JsonUtil.Read(Path.Combine(AppPaths.Data, "ui-connection-state.json"), new JObject()) as JObject ?? new JObject();
+                var existingPath = (string)existingUi["uiExecutablePath"] ?? "";
+                if (existingPath.Length > 0 && !string.Equals(Path.GetFullPath(existingPath), Path.GetFullPath(Application.ExecutablePath), StringComparison.OrdinalIgnoreCase))
+                    MessageBox.Show("已有另一目录的工作台窗口占用当前数据目录。请完成任务后，从旧版托盘菜单彻底退出，再启动本文件。\n\n旧窗口：" + existingPath + "\n\n本次文件：" + Application.ExecutablePath,
+                        "检测到其他版本窗口", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                else NativeMethods.ShowExistingWindow();
+                return;
+            }
             try
             {
-                var connection = EnsureHost();
                 using (var window = new NativeHost(null, false))
                 {
-                    window.SetHostConnection(connection);
-                    window.Navigate(connection.Url);
+                    window.SetStartupConnector(EnsureHost);
                     Application.Run(window);
                 }
             }
@@ -313,7 +320,7 @@ namespace ClaudeCodeWorkbench
                 Thread.Sleep(120);
                 if (TryReadHostConnection(out connection, out incompatible) && ProbeHostConnection(connection)) return connection;
             }
-            throw new InvalidOperationException("Agent Host 启动超时，请查看 native-runtime.log");
+            throw new InvalidOperationException("Agent Host 启动超时。\n本次启动：" + Application.ExecutablePath + "\n诊断文件：" + Path.Combine(AppPaths.Data, "native-crash.log"));
         }
 
         private static bool ProbeHostConnection(HostConnection connection)
@@ -321,10 +328,10 @@ namespace ClaudeCodeWorkbench
             if (connection == null || string.IsNullOrWhiteSpace(connection.Url)) return false;
             try
             {
-                var request = (HttpWebRequest)WebRequest.Create(connection.Url + "api/bootstrap");
+                var request = (HttpWebRequest)WebRequest.Create(connection.Url + "api/ping");
                 request.Method = "GET";
-                request.Timeout = 1400;
-                request.ReadWriteTimeout = 1400;
+                request.Timeout = 5000;
+                request.ReadWriteTimeout = 5000;
                 request.KeepAlive = false;
                 request.Headers["X-Desktop-Secret"] = connection.Secret;
                 request.Headers["X-Workbench-Protocol"] = connection.ProtocolVersion.ToString();
@@ -450,19 +457,7 @@ namespace ClaudeCodeWorkbench
 
         public static void Initialize()
         {
-            Workspace = Environment.GetEnvironmentVariable("CLAUDE_GUI_WORKSPACE");
-            if (string.IsNullOrWhiteSpace(Workspace))
-            {
-                var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), EditionInfo.IsOpenSource ? "OpenAgent" : "Claude");
-                try
-                {
-                    if (!EditionInfo.IsOpenSource) { Directory.CreateDirectory(EditionInfo.DefaultWorkspace); Workspace = EditionInfo.DefaultWorkspace; }
-                    else if (!Directory.Exists(Path.GetPathRoot(EditionInfo.DefaultWorkspace))) Workspace = fallback;
-                    else { Directory.CreateDirectory(EditionInfo.DefaultWorkspace); Workspace = EditionInfo.DefaultWorkspace; }
-                }
-                catch (UnauthorizedAccessException) { if (!EditionInfo.IsOpenSource) throw; Workspace = fallback; }
-                catch (IOException) { if (!EditionInfo.IsOpenSource) throw; Workspace = fallback; }
-            }
+            Workspace = StoragePolicy.ResolveWorkspace();
             ClaudeRoot = Environment.GetEnvironmentVariable("CLAUDE_GUI_ROOT");
             if (string.IsNullOrWhiteSpace(ClaudeRoot)) ClaudeRoot = Directory.Exists(@"D:\softwares") ? EditionInfo.DefaultInstallDirectory : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", EditionInfo.StorageId);
             Data = Path.Combine(Workspace, ".claude-gui-v2");
@@ -471,8 +466,8 @@ namespace ClaudeCodeWorkbench
             Images = Path.Combine(Workspace, "生成图片");
             var parent = Directory.GetParent(Path.GetFullPath(Workspace));
             var siblingRoot = parent == null ? Workspace : parent.FullName;
-            CliWorkspaces = Path.Combine(siblingRoot, "AgentCli");
-            SharedLibrary = Path.Combine(siblingRoot, "AgentShared");
+            CliWorkspaces = StoragePolicy.ResolveExternalRoot("externalCliWorkspaces", Path.Combine(siblingRoot, "AgentCli"));
+            SharedLibrary = StoragePolicy.ResolveExternalRoot("externalSharedLibrary", Path.Combine(siblingRoot, "AgentShared"));
             foreach (var path in new[] { Workspace, Data, Runs, Messages, Images }) Directory.CreateDirectory(path);
             WorkspaceLayout.Initialize();
         }
@@ -581,6 +576,7 @@ namespace ClaudeCodeWorkbench
 
     internal static class NativeMethods
     {
+        internal const int RestoreWorkbenchMessage = 0x8000 + 93;
         public const int SW_RESTORE = 9;
         public const int SW_SHOW = 5;
 
@@ -595,6 +591,15 @@ namespace ClaudeCodeWorkbench
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr handle);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
+
+        internal static void ActivateWorkbench(IntPtr handle)
+        {
+            ShowWindow(handle, SW_RESTORE);
+            SetForegroundWindow(handle);
+        }
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref int value, int size);
@@ -611,13 +616,35 @@ namespace ClaudeCodeWorkbench
             DwmSetWindowAttribute(handle, 36, ref text, sizeof(int));
         }
 
+        private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+
         public static void ShowExistingWindow()
         {
-            var handle = FindWindow(null, NativeHost.WindowTitle);
-            if (handle == IntPtr.Zero) return;
-            ShowWindow(handle, SW_SHOW);
-            ShowWindow(handle, SW_RESTORE);
-            SetForegroundWindow(handle);
+            var ui = JsonUtil.Read(Path.Combine(AppPaths.Data, "ui-connection-state.json"), new JObject()) as JObject ?? new JObject();
+            var pid = (int?)ui["uiPid"] ?? 0;
+            if (pid <= 0) return;
+            try
+            {
+                using (var process = Process.GetProcessById(pid))
+                    if (!DurableProcessIdentity.Matches(process, (string)ui["uiExecutablePath"], (long?)ui["uiStartedAtUtcTicks"], (string)ui["uiStartedAtUtc"], null)) return;
+            }
+            catch { return; }
+            var handle = IntPtr.Zero;
+            EnumWindows((window, ignored) =>
+            {
+                uint owner; GetWindowThreadProcessId(window, out owner);
+                if (owner != pid) return true;
+                var title = new StringBuilder(512); GetWindowText(window, title, title.Capacity);
+                if (title.ToString() != NativeHost.WindowTitle) return true;
+                handle = window; return false;
+            }, IntPtr.Zero);
+            if (handle != IntPtr.Zero) PostMessage(handle, RestoreWorkbenchMessage, IntPtr.Zero, IntPtr.Zero);
         }
     }
 }

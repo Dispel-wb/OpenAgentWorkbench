@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-test-audit:
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -58,6 +58,7 @@ jobs:
           .\tests\sdk-frame-reader-selftest.ps1 -DependencyRoot .\.packages
           .\tests\release-signature-policy-selftest.ps1
           .\tests\signing-policy-selftest.ps1
+          .\tests\release-workflow-wiring-selftest.ps1
           .\tests\release-ci-gate-selftest.ps1
           .\tests\v1-readiness-selftest.ps1
           .\tests\host-startup-failure-selftest.ps1 -Executable $exe
@@ -83,6 +84,25 @@ jobs:
           node .\tests\public-doc-links-selftest.js
           if ($LASTEXITCODE -ne 0) { throw 'Public documentation links failed' }
           .\tests\edition-smoke.ps1 -Executable $exe -ExpectedEdition opensource -NodePath $node
+      - name: Recent remediation contracts (headless)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path .\dist\ci\OpenAgentWorkbench.exe).Path
+          foreach ($test in @('final-output-contract-selftest','message-origin-ui-selftest','remediation-ui-selftest','language-settings-selftest')) {
+            node ".\tests\$test.js"
+            if ($LASTEXITCODE -ne 0) { throw "Recent UI contract failed: $test" }
+          }
+          foreach ($suite in @('lifecycle','cleanup','apply')) {
+            .\tests\session-lifecycle-selftest.ps1 -DependencyRoot .\.packages -Suite $suite
+          }
+          .\tests\final-output-provenance-selftest.ps1 -Executable $exe
+          .\tests\transcript-role-selftest.ps1 -Executable $exe
+          .\tests\core-continuation-selftest.ps1 -Executable $exe
+          .\tests\host-exit-isolation-selftest.ps1 -Executable $exe
+          .\tests\core-continuation-integration.ps1 -Executable $exe
+          .\tests\probe-cache-selftest.ps1 -Executable $exe
+          # Real window visibility, native dialogs, cold-frame screenshots, signed packages,
+          # clean Windows and real provider inference remain separate evidence, not CI passes.
       - name: Full isolated offline regression
         shell: pwsh
         run: ./tests/run-offline-regression.ps1 -Executable ./dist/ci/OpenAgentWorkbench.exe -OutputDirectory ./dist/ci/offline-regression -DependencyRoot ./.packages -ExpectedEdition opensource

@@ -8,7 +8,9 @@ $provenance = Get-Content -LiteralPath (Join-Path $root '.github\workflows\prove
 
 foreach ($required in @(
     'GitHub artifact attestation', 'Sigstore keyless bundle', 'not Authenticode signatures',
-    'Microsoft Store MSIX', 'SignPath declined the application', 'final SHA-256'
+    'Microsoft Store MSIX', 'No current issuer confirmation is attached to this candidate', 'final SHA-256',
+    'Every channel, including Preview', 'explicitly trusted publisher fingerprint',
+    'An unsigned development build cannot use the automatic updater to install unsigned packages'
 )) {
     if (-not $policy.Contains($required)) { throw "Signing policy is missing: $required" }
 }
@@ -27,4 +29,6 @@ foreach ($required in @('id-token: write','attestations: write','actions/attest-
     if (-not $provenance.Contains($required)) { throw "Provenance workflow is missing: $required" }
 }
 if ($provenance -match '(?im)^\s*(gh\s+release|softprops/action-gh-release|actions/create-release)') { throw 'Provenance workflow must not publish a release' }
-Write-Output 'Signing, provenance, and dormant SignPath workflow contracts passed'
+if ($workflow.Contains("Select-Object -Single") -or $workflow.Contains("FileVersion -ne '1.0.0.0'")) { throw 'Signing candidate must select exactly one artifact and derive metadata from the unsigned candidate' }
+if (-not $workflow.Contains('unsigned-metadata.json') -or -not $workflow.Contains('Unexpected signed product metadata')) { throw 'Signed candidate must match the recorded unsigned product metadata' }
+Write-Output 'Signing, provenance, and issuer-unconfirmed candidate workflow contracts passed'

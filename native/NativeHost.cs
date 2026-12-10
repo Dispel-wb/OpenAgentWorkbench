@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -21,6 +21,7 @@ namespace ClaudeCodeWorkbench
         private readonly Timer _watchdogTimer;
         private readonly HttpClient _hostProbeClient;
         private readonly NotifyIcon _tray;
+        private Icon _brandTrayIcon;
         private readonly ToolStripMenuItem _backendStateItem;
         private readonly ToolStripMenuItem _backendToggleItem;
         private readonly ToolStripMenuItem _startupItem;
@@ -31,25 +32,29 @@ namespace ClaudeCodeWorkbench
         private bool _connectionCheckRunning;
         private bool _hostUnavailable;
         private bool _allowExit;
+        private string _exitOrigin = "none";
         private bool _trayHintShown;
         private int _recoveryCount;
         private int _hostProbeFailures;
         private DateTime _lastHostProbeUtc = DateTime.MinValue;
         private HostConnection _hostConnection;
+        private readonly Newtonsoft.Json.Linq.JObject _startupTimings = new Newtonsoft.Json.Linq.JObject();
         private string _webView2Mode = "uninitialized";
         private string _webView2Version = "";
         private string _webView2RuntimeFolder = "";
         private Panel _recoveryPanel;
         private Label _recoveryTitle;
         private Label _recoveryMessage;
-        private PictureBox _startupSnapshot;
-        private bool _startupSnapshotLoaded;
+        private StartupAnimation _coldStartFrame;
+        private Func<HostConnection> _startupConnector;
+        private bool _startupConnecting;
+        private const bool _legacySnapshotLoaded = false;
 
         public NativeHost(ApiServer server, bool hostOnly)
         {
             _server = server;
             _hostOnly = hostOnly;
-            Text = hostOnly ? "Claude Code Agent Host" : WindowTitle;
+            Text = hostOnly ? EditionInfo.ProductName + " · Agent Host" : WindowTitle;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(920, 620);
@@ -60,16 +65,16 @@ namespace ClaudeCodeWorkbench
             MinimizeBox = true;
             KeyPreview = true;
             AutoScaleMode = AutoScaleMode.Dpi;
-            if (!_hostOnly) LoadStartupSnapshot();
+            if (!_hostOnly) ShowColdStartFrame();
 
             _resizeTimer = new Timer { Interval = 90 };
             _connectionTimer = new Timer { Interval = 900 };
             _watchdogTimer = new Timer { Interval = 15000 };
-            _hostProbeClient = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1400) };
+            _hostProbeClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             _resizeTimer.Tick += delegate
             {
                 _resizeTimer.Stop();
-                if (_browser != null && !_browser.IsDisposed) _browser.Bounds = ClientRectangle;
+                if (WindowState != FormWindowState.Minimized && ClientSize.Width > 0 && ClientSize.Height > 0 && _browser != null && !_browser.IsDisposed) _browser.Bounds = ClientRectangle;
             };
             Resize += delegate
             {
@@ -99,7 +104,10 @@ namespace ClaudeCodeWorkbench
                 menu.Items.Add(_startupItem);
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add(exitItem);
-                _tray = new NotifyIcon { Icon = Icon, Text = WindowTitle, Visible = true, ContextMenuStrip = menu };
+                if (EditionInfo.IsOpenSource) { _brandTrayIcon = BrandIcons.CreateTrayIcon(); Microsoft.Win32.SystemEvents.UserPreferenceChanged += TrayThemeChanged; }
+                // An isolated test Host must not expose an identical production tray icon.
+                var isolatedTestHost = _hostOnly && string.Equals(Environment.GetEnvironmentVariable("CLAUDE_GUI_TEST_MODE"), "1", StringComparison.Ordinal);
+                _tray = new NotifyIcon { Icon = _brandTrayIcon ?? Icon, Text = WindowTitle, Visible = !isolatedTestHost, ContextMenuStrip = menu };
                 _tray.DoubleClick += delegate { ShowFromTray(); };
                 _server.StateChanged += UpdateBackendState;
                 _watchdogTimer.Tick += delegate { NativeHostWatchdog.EnsureRunning(); };
@@ -122,8 +130,33 @@ namespace ClaudeCodeWorkbench
             }
             else Shown += async delegate
             {
-                if (!await CreateBrowserAsync()) ScheduleBrowserRecovery("WebView2 初始化失败，正在自动重试。");
+                BeginInvoke(new Action(ShowFromTray));
+                await StartUiAsync();
             };
+        }
+
+        internal void SetStartupConnector(Func<HostConnection> connector) { _startupConnector = connector; }
+
+        private async Task StartUiAsync()
+        {
+            if (_startupConnecting || IsDisposed) return;
+            _startupConnecting = true;
+            try
+            {
+                if (_hostConnection == null && _startupConnector != null)
+                {
+                    WriteUiConnectionState("connecting", null);
+                    var connection = await Task.Run(_startupConnector);
+                    if (IsDisposed) return;
+                    SetHostConnection(connection); Navigate(connection.Url);
+                }
+                if (!await CreateBrowserAsync()) ScheduleBrowserRecovery("WebView2 初始化失败，正在自动重试。");
+            }
+            catch (Exception error)
+            {
+                if (!IsDisposed) { CrashLog.Handled("StartupConnect", error); WriteUiConnectionState("startup-failed", null); ShowRecoveryPanel("工作台启动暂未完成", error.Message, true); }
+            }
+            finally { _startupConnecting = false; }
         }
 
         public void Navigate(string url)
@@ -135,7 +168,7 @@ namespace ClaudeCodeWorkbench
         public void SetHostConnection(HostConnection connection)
         {
             _hostConnection = connection;
-            if (connection != null) _pendingUrl = connection.Url;
+            if (connection != null) { _pendingUrl = connection.Url; if (!_hostOnly) WriteUiConnectionState("host-ready", connection); }
         }
 
         private DialogResult ShowForegroundDialog(CommonDialog dialog)
@@ -250,7 +283,38 @@ namespace ClaudeCodeWorkbench
             return source.Task;
         }
 
-        public Task<string> SelectFolderAsync()
+        private static readonly Lazy<Newtonsoft.Json.Linq.JObject> NativeLocalePacks = new Lazy<Newtonsoft.Json.Linq.JObject>(() =>
+        {
+            using (var stream = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("static.modules.locale-packs.js"))
+            {
+                if (stream == null) return new Newtonsoft.Json.Linq.JObject();
+                using (var reader = new StreamReader(stream)) { var script = reader.ReadToEnd(); return Newtonsoft.Json.Linq.JObject.Parse(script.Substring(script.IndexOf('=') + 1).Trim().TrimEnd(';')); }
+            }
+        });
+        private static string NativeUiText(string text)
+        {
+            try { var language = (string)JsonUtil.Read(AppPaths.SettingsFile, new Newtonsoft.Json.Linq.JObject())["language"] ?? "zh-CN"; if (language == "zh-CN") return text; return (string)NativeLocalePacks.Value[language]?[text] ?? text; }
+            catch { return text; }
+        }
+
+        public Task<string> SelectTransferZipAsync(bool save)
+        {
+            var source = new TaskCompletionSource<string>();
+            BeginInvoke((Action)delegate
+            {
+                try
+                {
+                    if (save) using (var dialog = new SaveFileDialog { Title = NativeUiText("转出工作台数据包"), Filter = NativeUiText("工作台迁移包") + " (*.zip)|*.zip", DefaultExt = "zip", AddExtension = true, FileName = "OpenAgent-transfer-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip", OverwritePrompt = true })
+                        source.SetResult(ShowForegroundDialog(dialog) == DialogResult.OK ? dialog.FileName : "");
+                    else using (var dialog = new OpenFileDialog { Title = NativeUiText("转入工作台数据包"), Filter = NativeUiText("工作台迁移包") + " (*.zip)|*.zip", CheckFileExists = true, Multiselect = false })
+                        source.SetResult(ShowForegroundDialog(dialog) == DialogResult.OK ? dialog.FileName : "");
+                }
+                catch (Exception error) { source.SetException(error); }
+            });
+            return source.Task;
+        }
+
+        public Task<string> SelectFolderAsync(string description = "选择工作区文件夹")
         {
             var source = new TaskCompletionSource<string>();
             BeginInvoke((Action)delegate
@@ -259,7 +323,7 @@ namespace ClaudeCodeWorkbench
                 {
                     using (var dialog = new FolderBrowserDialog
                     {
-                        Description = "选择 Claude Code 工作区",
+                        Description = NativeUiText(description),
                         ShowNewFolderButton = true,
                         SelectedPath = Directory.Exists(AppPaths.Workspace) ? AppPaths.Workspace : ""
                     })
@@ -295,6 +359,8 @@ namespace ClaudeCodeWorkbench
                 timer.Stop();
                 timer.Dispose();
                 _allowExit = true;
+                _exitOrigin = "update-apply";
+                CrashLog.Info("ExitRequested origin=" + _exitOrigin);
                 TerminateDetachedUi();
                 if (_tray != null) _tray.Visible = false;
                 if (_server != null) _server.Stop(false);
@@ -347,7 +413,7 @@ namespace ClaudeCodeWorkbench
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
-            CrashLog.Info("FormClosing reason=" + e.CloseReason + " allowExit=" + _allowExit);
+            CrashLog.Info("FormClosing reason=" + e.CloseReason + " allowExit=" + _allowExit + " origin=" + _exitOrigin + " hostOnly=" + _hostOnly);
             if (_allowExit || e.CloseReason == CloseReason.WindowsShutDown) return;
             e.Cancel = true;
             Hide();
@@ -358,13 +424,34 @@ namespace ClaudeCodeWorkbench
             }
         }
 
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == NativeMethods.RestoreWorkbenchMessage && !_hostOnly)
+            {
+                ShowFromTray();
+                message.Result = new IntPtr(1);
+                return;
+            }
+            base.WndProc(ref message);
+        }
+
         private void ShowFromTray()
         {
             if (_hostOnly) { Program.LaunchUi(); return; }
-            if (!Visible) Show();
+            if (InvokeRequired) { BeginInvoke(new Action(ShowFromTray)); return; }
+            Opacity = 1;
+            ShowInTaskbar = true;
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (!Screen.AllScreens.Any(screen => Rectangle.Intersect(screen.WorkingArea, Bounds).Width >= 80 && Rectangle.Intersect(screen.WorkingArea, Bounds).Height >= 80))
+            {
+                var area = Screen.PrimaryScreen.WorkingArea;
+                Size = new Size(Math.Min(1240, area.Width), Math.Min(780, area.Height));
+                Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + Math.Max(0, (area.Height - Height) / 2));
+            }
+            Show();
             Activate();
             BringToFront();
+            NativeMethods.ActivateWorkbench(Handle);
         }
 
         private void ToggleBackend()
@@ -435,6 +522,8 @@ namespace ClaudeCodeWorkbench
                 "当前还有任务正在运行。完全退出会停止这些任务，确定退出吗？",
                 "完全退出", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             _allowExit = true;
+            _exitOrigin = "tray-menu";
+            CrashLog.Info("ExitRequested origin=" + _exitOrigin);
             TerminateDetachedUi();
             if (_tray != null) _tray.Visible = false;
             _server.Stop(true);
@@ -460,7 +549,7 @@ namespace ClaudeCodeWorkbench
 
         private async Task CheckHostConnectionAsync()
         {
-            if (_hostOnly || _connectionCheckRunning || IsDisposed) return;
+            if (_hostOnly || _connectionCheckRunning || _startupConnecting || (_startupConnector != null && _hostConnection == null) || IsDisposed) return;
             _connectionCheckRunning = true;
             try
             {
@@ -468,7 +557,7 @@ namespace ClaudeCodeWorkbench
                 if (!Program.TryReadHostConnection(out current, out incompatible) || current == null)
                 {
                     _hostProbeFailures++;
-                    if (_hostProbeFailures >= 2)
+                    if (_hostProbeFailures >= 3)
                     {
                         _hostUnavailable = true;
                         WriteUiConnectionState("reconnecting", null);
@@ -507,7 +596,7 @@ namespace ClaudeCodeWorkbench
                 else
                 {
                     _hostProbeFailures++;
-                    if (_hostProbeFailures >= 2)
+                    if (_hostProbeFailures >= 3)
                     {
                         _hostUnavailable = true;
                         WriteUiConnectionState("reconnecting", current);
@@ -523,7 +612,7 @@ namespace ClaudeCodeWorkbench
         {
             try
             {
-                using (var request = new HttpRequestMessage(HttpMethod.Get, connection.Url + "api/bootstrap"))
+                using (var request = new HttpRequestMessage(HttpMethod.Get, connection.Url + "api/ping"))
                 {
                     request.Headers.TryAddWithoutValidation("X-Desktop-Secret", connection.Secret);
                     request.Headers.TryAddWithoutValidation("X-Workbench-Protocol", connection.ProtocolVersion.ToString());
@@ -536,6 +625,7 @@ namespace ClaudeCodeWorkbench
 
         private void WriteUiConnectionState(string state, HostConnection connection)
         {
+            if (_coldStartFrame != null) _coldStartFrame.SetStage(state);
             try
             {
                 string uiExecutablePath;
@@ -547,9 +637,12 @@ namespace ClaudeCodeWorkbench
                     uiStartedAtUtc = DurableProcessIdentity.StartedAtUtc(current);
                     uiStartedAtUtcTicks = DurableProcessIdentity.StartedAtUtcTicks(current);
                 }
+                var elapsedMs = Math.Max(0L, (DateTime.UtcNow.Ticks - uiStartedAtUtcTicks) / TimeSpan.TicksPerMillisecond);
+                if (_startupTimings[state] == null) _startupTimings[state] = elapsedMs;
                 JsonUtil.WriteAtomic(Path.Combine(AppPaths.Data, "ui-connection-state.json"), new Newtonsoft.Json.Linq.JObject
                 {
                     ["state"] = state, ["uiPid"] = Process.GetCurrentProcess().Id,
+                    ["uiElapsedMs"] = elapsedMs, ["startupTimingsMs"] = _startupTimings.DeepClone(),
                     ["uiExecutablePath"] = uiExecutablePath,
                     ["uiStartedAtUtc"] = uiStartedAtUtc,
                     ["uiStartedAtUtcTicks"] = uiStartedAtUtcTicks,
@@ -559,7 +652,8 @@ namespace ClaudeCodeWorkbench
                     ["webView2Mode"] = _webView2Mode,
                     ["webView2Version"] = _webView2Version,
                     ["webView2RuntimeFolder"] = _webView2RuntimeFolder,
-                    ["startupSnapshotLoaded"] = _startupSnapshotLoaded,
+                    ["startupSnapshotLoaded"] = _legacySnapshotLoaded,
+                    ["startupPresentation"] = "native-logo-animation",
                     ["windowsFamily"] = WebViewRuntimeInfo.WindowsFamily(),
                     ["windowsBuild"] = WebViewRuntimeInfo.WindowsBuild(),
                     ["updatedAt"] = ProviderStore.NowIso()
@@ -575,6 +669,7 @@ namespace ClaudeCodeWorkbench
             WebView2 next = null;
             try
             {
+                if (!_hostOnly) WriteUiConnectionState("webview-start", _hostConnection);
                 var old = _browser;
                 next = new WebView2
                 {
@@ -596,8 +691,9 @@ namespace ClaudeCodeWorkbench
                 _webView2RuntimeFolder = runtimeFolder ?? "";
                 var environment = await CoreWebView2Environment.CreateAsync(runtimeFolder, profile, options);
                 _webView2Version = environment.BrowserVersionString ?? "";
-                if (!_hostOnly) WriteUiConnectionState("webview-ready", _hostConnection);
+                if (!_hostOnly) WriteUiConnectionState("webview-environment", _hostConnection);
                 await next.EnsureCoreWebView2Async(environment);
+                if (!_hostOnly) WriteUiConnectionState("webview-ready", _hostConnection);
 
                 if (_hostConnection != null)
                 {
@@ -643,6 +739,7 @@ namespace ClaudeCodeWorkbench
                         _recoveryCount = 0;
                         _hostProbeFailures = 0;
                         _hostUnavailable = false;
+                        if (!_hostOnly) WriteUiConnectionState("document-loaded", _hostConnection);
                         if (!await WaitForInterfaceReadyAsync(next))
                         {
                             ScheduleBrowserRecovery("工作台连接 Host 超时，正在自动恢复。");
@@ -650,13 +747,11 @@ namespace ClaudeCodeWorkbench
                         }
                         next.Visible = true;
                         next.BringToFront();
-                        if (_startupSnapshot != null) _startupSnapshot.BringToFront();
+                        HideColdStartFrame();
                         HideRecoveryPanel();
+                        if (_startupTimings["shell-visible"] == null) WriteUiConnectionState("shell-visible", _hostConnection);
                         if (!_hostOnly && _hostConnection != null)
                             WriteUiConnectionState("connected", _hostConnection);
-                        await Task.Delay(120);
-                        await SaveStartupSnapshotAsync(next);
-                        HideStartupSnapshot();
                         next.BringToFront();
                         await ValidateBrowserContentAsync(next);
                     }
@@ -675,7 +770,7 @@ namespace ClaudeCodeWorkbench
                 };
 
                 _browser = next;
-                if (_startupSnapshot != null) _startupSnapshot.BringToFront();
+                if (_coldStartFrame != null) _coldStartFrame.BringToFront();
                 if (_recoveryPanel != null) _recoveryPanel.BringToFront();
                 if (!string.IsNullOrWhiteSpace(_pendingUrl)) next.CoreWebView2.Navigate(_pendingUrl);
                 if (old != null)
@@ -731,8 +826,9 @@ namespace ClaudeCodeWorkbench
                 try
                 {
                     var ready = await browser.CoreWebView2.ExecuteScriptAsync(
-                        "document.documentElement.dataset.interfaceReady === 'true'");
-                    if (string.Equals(ready, "true", StringComparison.OrdinalIgnoreCase)) return true;
+                        "document.documentElement.dataset.interfaceReady === 'true' ? 2 : document.documentElement.dataset.bootReady === 'true' ? 1 : 0");
+                    if (ready == "1") { browser.Visible = true; browser.BringToFront(); if (_coldStartFrame != null) _coldStartFrame.BringToFront(); HideRecoveryPanel(); if (_startupTimings["shell-ready"] == null) WriteUiConnectionState("shell-ready", _hostConnection); }
+                    if (ready == "2") return true;
                 }
                 catch { }
                 await Task.Delay(100);
@@ -740,59 +836,31 @@ namespace ClaudeCodeWorkbench
             return false;
         }
 
-        private void LoadStartupSnapshot()
+        private void ShowColdStartFrame()
         {
+            // A captured last frame can contain conversation text, paths or tokens.
+            // Render the owned logo animation; never restore a captured user interface.
             try
             {
                 var path = Path.Combine(AppPaths.Data, "ui-startup-snapshot.png");
-                if (!File.Exists(path)) return;
-                Image image;
-                using (var stream = new MemoryStream(File.ReadAllBytes(path)))
-                using (var source = Image.FromStream(stream)) image = new Bitmap(source);
-                _startupSnapshot = new PictureBox
-                {
-                    Dock = DockStyle.Fill,
-                    BackColor = BackColor,
-                    SizeMode = PictureBoxSizeMode.StretchImage,
-                    Image = image,
-                    TabStop = false
-                };
-                Controls.Add(_startupSnapshot);
-                _startupSnapshot.BringToFront();
-                _startupSnapshotLoaded = true;
+                if (File.Exists(path)) File.Delete(path);
+                if (File.Exists(path + ".new")) File.Delete(path + ".new");
             }
             catch (Exception error) { CrashLog.Handled("StartupSnapshotLoad", error); }
+            var settings = JsonUtil.Read(AppPaths.SettingsFile, new Newtonsoft.Json.Linq.JObject()) as Newtonsoft.Json.Linq.JObject ?? new Newtonsoft.Json.Linq.JObject();
+            var dark = (string)settings["theme"] == "dark";
+            var chinese = ((string)settings["language"] ?? "zh-CN").StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            _coldStartFrame = new StartupAnimation(dark, chinese);
+            Controls.Add(_coldStartFrame); _coldStartFrame.BringToFront();
         }
 
-        private async Task SaveStartupSnapshotAsync(WebView2 browser)
+        private void HideColdStartFrame()
         {
-            var target = Path.Combine(AppPaths.Data, "ui-startup-snapshot.png");
-            var temporary = target + ".new";
-            try
-            {
-                Directory.CreateDirectory(AppPaths.Data);
-                using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-                    await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-                if (File.Exists(target)) File.Replace(temporary, target, null);
-                else File.Move(temporary, target);
-            }
-            catch (Exception error)
-            {
-                try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
-                CrashLog.Handled("StartupSnapshotSave", error);
-            }
-        }
-
-        private void HideStartupSnapshot()
-        {
-            if (_startupSnapshot == null) return;
-            var snapshot = _startupSnapshot;
-            _startupSnapshot = null;
+            if (_coldStartFrame == null) return;
+            var snapshot = _coldStartFrame;
+            _coldStartFrame = null;
             Controls.Remove(snapshot);
-            var image = snapshot.Image;
-            snapshot.Image = null;
             snapshot.Dispose();
-            if (image != null) image.Dispose();
         }
 
         private void ScheduleBrowserRecovery(string detail)
@@ -866,7 +934,7 @@ namespace ClaudeCodeWorkbench
                 BackColor = Color.FromArgb(35, 31, 28),
                 Visible = manualRetry
             };
-            retry.Click += delegate { _recoveryCount = 0; HideRecoveryPanel(); ScheduleBrowserRecovery("正在手动重新加载界面。"); };
+            retry.Click += async delegate { _recoveryCount = 0; HideRecoveryPanel(); if (_hostConnection == null && _startupConnector != null) await StartUiAsync(); else ScheduleBrowserRecovery("正在手动重新加载界面。"); };
             _recoveryPanel.Controls.Add(retry);
             _recoveryPanel.Controls.Add(_recoveryMessage);
             _recoveryPanel.Controls.Add(_recoveryTitle);
@@ -882,6 +950,17 @@ namespace ClaudeCodeWorkbench
             _recoveryPanel = null;
             _recoveryTitle = null;
             _recoveryMessage = null;
+        }
+
+        private void TrayThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try { BeginInvoke(new Action(delegate {
+                if (IsDisposed || _tray == null) return;
+                var next = BrandIcons.CreateTrayIcon(); var old = _brandTrayIcon;
+                _tray.Icon = next; _brandTrayIcon = next;
+                if (old != null) old.Dispose();
+            })); } catch (InvalidOperationException) { }
         }
 
         private static string RequestHeader(CoreWebView2HttpRequestHeaders headers, string name)
@@ -900,12 +979,12 @@ namespace ClaudeCodeWorkbench
                 _hostProbeClient.Dispose();
                 if (_server != null) _server.StateChanged -= UpdateBackendState;
                 if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+                if (_brandTrayIcon != null) { Microsoft.Win32.SystemEvents.UserPreferenceChanged -= TrayThemeChanged; _brandTrayIcon.Dispose(); _brandTrayIcon = null; }
                 if (_browser != null) _browser.Dispose();
                 if (_recoveryPanel != null) _recoveryPanel.Dispose();
-                if (_startupSnapshot != null)
+                if (_coldStartFrame != null)
                 {
-                    if (_startupSnapshot.Image != null) _startupSnapshot.Image.Dispose();
-                    _startupSnapshot.Dispose();
+                    _coldStartFrame.Dispose();
                 }
             }
             base.Dispose(disposing);

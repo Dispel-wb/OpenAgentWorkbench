@@ -32,6 +32,7 @@ $soakStarted=[DateTimeOffset]::UtcNow
 $lastObservation=$soakStarted
 $activeSeconds=0.0;$cycles=0;$suspendGaps=0;$peakMemory=0L;$peakHandles=0;$currentMemory=0L;$currentHandles=0;$initialHandles=0;$postWarmupHandles=0;$postWarmupPeak=0
 $resourceTrace=[Collections.Generic.List[object]]::new()
+$probeStats=[ordered]@{lightChecks=0;fullAudits=0;slowAudits=0;maxLightMs=0L;maxAuditMs=0L;lastRoute='';lastElapsedMs=0L;lastError=''}
 $mutexScope='pi-'+[guid]::NewGuid().ToString('N')
 $fixture=$null;$hostProcess=$null;$jobId='';$jobIds=@();$hostBase='';$headers=@{}
 function Post($route,$body){Invoke-RestMethod ($hostBase+$route) -Headers $headers -Method Post -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes(($body|ConvertTo-Json -Depth 20 -Compress))) -TimeoutSec 20}
@@ -55,7 +56,7 @@ function Save-PiSoak([string]$State,[string]$Failure=''){
         peakPrivateMemoryMB=[Math]::Round($peakMemory/1MB,1);peakHandles=$peakHandles;initialHandles=$initialHandles;handleGrowth=[Math]::Max(0,$peakHandles-$initialHandles)
         currentPrivateMemoryMB=[Math]::Round($currentMemory/1MB,1);currentHandles=$currentHandles
         resourceWarmupCycles=$ResourceWarmupCycles;postWarmupHandles=$postWarmupHandles;postWarmupPeakHandles=$postWarmupPeak;postWarmupHandleGrowth=$(if($postWarmupHandles-gt0){[Math]::Max(0,$postWarmupPeak-$postWarmupHandles)}else{0})
-        resourceTrace=$(if($RecordResourceTrace){@($resourceTrace)}else{$null})
+        resourceTrace=$(if($RecordResourceTrace){@($resourceTrace)}else{$null});probeStats=$probeStats
         monitorPid=$PID;monitorStartedAt=[Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime().ToString('o');hostPid=$(if($hostProcess){$hostProcess.Id}else{0});workspace=$root;mutexScope=$mutexScope;message=$Failure
         workload='Same Host; real Pi readonly chat, two-turn resume, permission rejection and process-tree cancellation; local deterministic model, no paid provider'
     }
@@ -63,7 +64,14 @@ function Save-PiSoak([string]$State,[string]$Failure=''){
     [IO.File]::WriteAllText($temp,($progress|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
     if(Test-Path -LiteralPath $ProgressPath){[IO.File]::Replace($temp,$ProgressPath,($ProgressPath+'.previous'))}else{[IO.File]::Move($temp,$ProgressPath)}
 }
-function Observe-PiSoak {
+function Invoke-PiSoakProbe([string]$Route,[int]$TimeoutSeconds){
+    $probeStats.lastRoute=$Route;$probeStats.lastError=''
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    try { Invoke-RestMethod ($hostBase+$Route) -Headers $headers -TimeoutSec $TimeoutSeconds }
+    catch { $probeStats.lastError=$_.Exception.Message;throw }
+    finally { $probeStats.lastElapsedMs=$clock.ElapsedMilliseconds }
+}
+function Observe-PiSoak([switch]$FullAudit) {
     $now=[DateTimeOffset]::UtcNow
     $gap=($now-$script:lastObservation).TotalSeconds
     $script:lastObservation=$now
@@ -71,9 +79,20 @@ function Observe-PiSoak {
     if($gap-gt30){$script:suspendGaps++}elseif($gap-gt0){$script:activeSeconds+=$gap}
     $hostProcess.Refresh()
     if($hostProcess.HasExited){throw 'Pi soak Host exited; automatic replacement is not certification'}
-    $health=Invoke-RestMethod "$hostBase/api/workbench/health" -Headers $headers -TimeoutSec 10
-    $bootstrap=Invoke-RestMethod "$hostBase/api/bootstrap" -Headers $headers -TimeoutSec 10
-    if(-not$health.durableJobState-or$bootstrap.persistence.integrity-ne'ok'){throw 'Pi soak SQLite/health invariant failed'}
+    # Frequent liveness must not run a full SQLite audit or launch git --version.
+    # Keep full integrity verification once per real workload cycle, without retries.
+    if($FullAudit){
+        $health=Invoke-PiSoakProbe '/api/workbench/health' 30
+        if(-not$health.durableJobState){throw 'Pi soak durable health invariant failed'}
+        $bootstrap=Invoke-PiSoakProbe '/api/bootstrap' 30
+        $probeStats.fullAudits++;$probeStats.maxAuditMs=[Math]::Max($probeStats.maxAuditMs,$probeStats.lastElapsedMs)
+        if($probeStats.lastElapsedMs-gt10000){$probeStats.slowAudits++}
+        if($bootstrap.persistence.integrity-ne'ok'){throw 'Pi soak SQLite integrity invariant failed'}
+    }else{
+        $bootstrap=Invoke-PiSoakProbe '/api/bootstrap?startup=1' 10
+        $probeStats.lightChecks++;$probeStats.maxLightMs=[Math]::Max($probeStats.maxLightMs,$probeStats.lastElapsedMs)
+        if($bootstrap.persistence.schemaVersion-ne'11'-or$bootstrap.persistence.integrityChecked-ne$false){throw 'Pi soak liveness/schema invariant failed'}
+    }
     $script:currentMemory=$hostProcess.PrivateMemorySize64
     $script:currentHandles=$hostProcess.HandleCount
     $script:peakMemory=[Math]::Max($peakMemory,$currentMemory)
@@ -165,7 +184,7 @@ try {
     do{$remaining=@($tracked|Where-Object{Test-SameProcessIdentity $_});if($remaining.Count){Start-Sleep -Milliseconds 100}}while($remaining.Count-and(Get-Date)-lt$stopDeadline)
     if($remaining.Count){$details=@($remaining|ForEach-Object{"$($_.ProcessId) $($_.ExecutablePath)"})-join'; ';throw "Stop left Pi process identity alive after 5 seconds: $details"}
     $cycles++
-    Observe-PiSoak
+    Observe-PiSoak -FullAudit
     if($SoakHours-gt0){
         while($activeSeconds-lt$SoakHours*3600-and([DateTimeOffset]::UtcNow-$cycleStarted).TotalSeconds-lt$CycleIntervalSeconds){
             Start-Sleep -Milliseconds ([int]([Math]::Min(10,[Math]::Max(0.1,$SoakHours*3600-$activeSeconds))*1000))
@@ -179,6 +198,17 @@ try {
     if($KeepHost){$hostProcess=$null;$fixture=$null}
 } catch {
     $failure=$_
+    # Capture the failed request and Host evidence before finally stops our isolated Host.
+    try {
+        $diagnostics=$ProgressPath+'.failure'
+        [IO.Directory]::CreateDirectory($diagnostics)|Out-Null
+        foreach($name in @('native-metrics.json','native-runtime.log')){
+            $source=Join-Path $root ('.claude-gui-v2/'+$name)
+            if(Test-Path -LiteralPath $source){Copy-Item -LiteralPath $source -Destination $diagnostics}
+        }
+        $hostProcess.Refresh()
+        [ordered]@{at=[DateTimeOffset]::UtcNow.ToString('o');probe=$probeStats;hostPid=$hostProcess.Id;hostExited=$hostProcess.HasExited;hostCpuSeconds=$hostProcess.TotalProcessorTime.TotalSeconds;message=$failure.Exception.Message;position=$failure.InvocationInfo.PositionMessage}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $diagnostics 'failure.json') -Encoding utf8
+    } catch { }
     try { Save-PiSoak 'failed' $failure.Exception.Message } catch { }
     throw $failure
 } finally {

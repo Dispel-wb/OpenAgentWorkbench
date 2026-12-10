@@ -94,6 +94,7 @@ try {
         ChildProcessTreeTerminated='OK';ProfileCount=$profiles.Count;Workspace=$root
     } | Format-List
 }
+catch { Write-Output ('Synthetic terminal output: ' + ([string]$script:terminalBuffer)); throw }
 finally {
     if ($hostProcess -and -not $hostProcess.HasExited) { Stop-Process -Id $hostProcess.Id -Force -ErrorAction SilentlyContinue }
     Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like ('*'+$childMarker+'*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

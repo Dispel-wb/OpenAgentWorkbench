@@ -5,13 +5,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPath = [IO.Path]::GetFullPath($ProgressPath)
 
-function Test-ProcessIdentity([int]$ProcessId, [string]$ExpectedStartedAt) {
+function Test-ProcessIdentity([int]$ProcessId, $ExpectedStartedAt) {
     if ($ProcessId -le 0) { return $false }
     $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
     if ($null -eq $process) { return $false }
     if ([string]::IsNullOrWhiteSpace($ExpectedStartedAt)) { return $true }
     try {
-        $expected = [datetimeoffset]::Parse($ExpectedStartedAt)
+        $expected = $(if ($ExpectedStartedAt -is [datetime] -or $ExpectedStartedAt -is [datetimeoffset]) { [datetimeoffset]$ExpectedStartedAt } else { [datetimeoffset]::Parse([string]$ExpectedStartedAt,[Globalization.CultureInfo]::InvariantCulture) })
         return [Math]::Abs((([datetimeoffset]$process.StartTime) - $expected).TotalSeconds) -lt 2
     } catch { return $false }
 }
@@ -28,7 +28,7 @@ if (-not (Test-Path -LiteralPath $ProgressPath)) {
         $hostPid = 0
         [void][int]::TryParse([string]$progress.monitorPid, [ref]$monitorPid)
         [void][int]::TryParse([string]$progress.currentHostPid, [ref]$hostPid)
-        $monitorAlive = Test-ProcessIdentity $monitorPid ([string]$progress.monitorStartedAt)
+        $monitorAlive = Test-ProcessIdentity $monitorPid $progress.monitorStartedAt
         $hostAlive = Test-ProcessIdentity $hostPid ''
         $effectiveState = [string]$progress.state
         $reason = ''
@@ -37,7 +37,9 @@ if (-not (Test-Path -LiteralPath $ProgressPath)) {
             $reason = if ($monitorPid -le 0) { '监控记录缺少有效 PID。' } else { '监控进程已退出或 PID 已被复用。' }
         } elseif ($effectiveState -eq 'running' -and $progress.monitorLeaseExpiresAt) {
             try {
-                if ([datetimeoffset]::Parse([string]$progress.monitorLeaseExpiresAt) -lt [datetimeoffset]::Now) {
+                $lease = $progress.monitorLeaseExpiresAt
+                $expiry = if ($lease -is [DateTime] -or $lease -is [DateTimeOffset]) { [DateTimeOffset]$lease } else { [DateTimeOffset]::Parse([string]$lease, [Globalization.CultureInfo]::InvariantCulture) }
+                if ($expiry -lt [datetimeoffset]::Now) {
                     $effectiveState = 'stalled'
                     $reason = '监控进程仍存在，但心跳租约已过期。'
                 }

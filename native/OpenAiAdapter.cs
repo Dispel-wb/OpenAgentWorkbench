@@ -105,6 +105,13 @@ namespace ClaudeCodeWorkbench
                                     continue;
                                 }
                                 var error = UpstreamError(upstream.StatusCode, rawError, token);
+                                var retryAfter = upstream.Headers.RetryAfter;
+                                if (retryAfter != null)
+                                {
+                                    var seconds = retryAfter.Delta.HasValue ? retryAfter.Delta.Value.TotalSeconds :
+                                        retryAfter.Date.HasValue ? (retryAfter.Date.Value - DateTimeOffset.UtcNow).TotalSeconds : 0;
+                                    if (seconds > 0) error["retryAfterSeconds"] = Math.Max(1, Math.Min(86400, (int)Math.Ceiling(seconds)));
+                                }
                                 if (streaming) await WriteEvent(context.Response, "error", error, requestCancellation.Token);
                                 else await ApiServer.WriteJsonAsync(context.Response, error, (int)upstream.StatusCode);
                                 return error;

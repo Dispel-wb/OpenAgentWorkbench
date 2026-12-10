@@ -34,7 +34,7 @@ try {
     $plain = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String([string]$runtime.authProtected),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
     $connection = @{ Base="http://127.0.0.1:$($runtime.port)"; Headers=@{'X-Desktop-Secret'=[Text.Encoding]::UTF8.GetString($plain);'X-Workbench-Protocol'='2'} }
     $configured = Api $connection '/api/workbench/runtime/claude/configure' 'POST' @{path=$fake}
-    if (-not $configured.available -or -not $configured.probeOk -or $configured.source -ne 'settings' -or $configured.version -notmatch 'fake-claude') { throw 'Configured Claude runtime was not persisted and probed' }
+    if (-not $configured.available -or -not $configured.probeOk -or $configured.source -ne 'settings' -or $configured.path -ne $fake -or $configured.version -cne '2.1.304 (fake Claude Code test fixture)') { throw ('Configured Claude runtime was not persisted and probed: ' + ($configured | Select-Object available,probeOk,source,path,version,probeError | ConvertTo-Json -Compress)) }
     $health = Api $connection "/api/workbench/health?workspace=$([uri]::EscapeDataString($root))"
     if (-not $health.claudeRuntime.available -or $health.claudeRuntime.path -ne $fake) { throw 'Health endpoint did not expose Claude runtime evidence' }
     $command = Api $connection '/api/workbench/runtime/claude/command' 'POST' @{workspace=$root;kind='mcp-list'}

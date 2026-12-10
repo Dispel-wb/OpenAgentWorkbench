@@ -343,7 +343,7 @@ ORDER BY updated_at DESC LIMIT 1", taskId, runId).FirstOrDefault();
 
         public JArray ListChildAgents(string parentRunId)
         {
-            lock (_gate) using (var db = SqliteDb.Open(_path)) return new JArray(db.Query("SELECT * FROM agent_children WHERE parent_run_id=?1 ORDER BY created_at", parentRunId ?? "").Select(ChildAgentRow));
+            lock (_gate) using (var db = SqliteDb.Open(_path)) return new JArray(db.Query("SELECT * FROM agent_children WHERE parent_run_id=?1 ORDER BY created_at,rowid", parentRunId ?? "").Select(ChildAgentRow));
         }
 
         public JObject AcceptChildHandoff(string id, string parentRunId)
@@ -617,7 +617,10 @@ ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id,state=CASE WHEN schedules
             {
                 var id = Guid.NewGuid().ToString(); var now = ProviderStore.NowIso();
                 var ordinal = db.ScalarInt64("SELECT COALESCE(MAX(ordinal),0)+1 FROM task_queue WHERE task_id=?1 AND state='queued'", taskId);
-                var requestId = "queue:" + id;
+                var requestId = ((string)payload?["requestId"] ?? "").Trim();
+                if (requestId.Length == 0) requestId = "queue:" + id;
+                var existing = db.Query("SELECT * FROM task_queue WHERE request_id=?1", requestId);
+                if (existing.Count > 0) return QueueItem(existing.First());
                 db.Execute("INSERT INTO task_queue(id,task_id,ordinal,kind,state,prompt,request_id,payload_json,created_at,updated_at) VALUES(?1,?2,?3,?4,'queued',?5,?6,?7,?8,?8)",
                     id, taskId, ordinal, string.IsNullOrWhiteSpace(kind) ? "queued" : kind, prompt ?? "", requestId, (payload ?? new JObject()).ToString(Formatting.None), now);
                 return QueueItem(db.Query("SELECT * FROM task_queue WHERE id=?1", id).First());
@@ -877,7 +880,7 @@ duration_ms=MAX(0,CAST((julianday(?4)-julianday(started_at))*86400000 AS INTEGER
                     {
                         consecutive++; failureCount++;
                         var permanentlyUnavailable = string.Equals(failureKind, "model_unavailable", StringComparison.OrdinalIgnoreCase);
-                        cooldown = permanentlyUnavailable ? null : cooldownSeconds > 0 ? now.AddSeconds(cooldownSeconds).ToString("o") : null;
+                        cooldown = !permanentlyUnavailable && (failureKind == "rate_limit" || failureKind == "upstream_retry") && cooldownSeconds > 0 ? now.AddSeconds(Math.Min(86400, cooldownSeconds)).ToString("o") : null;
                         state = permanentlyUnavailable ? "unavailable" : cooldown == null ? "degraded" : "cooling";
                     }
                 }
@@ -887,8 +890,8 @@ duration_ms=MAX(0,CAST((julianday(?4)-julianday(started_at))*86400000 AS INTEGER
                     if (success) state = previousState == "healthy" ? "healthy" : "reachable";
                     else
                     {
-                        cooldown = cooldownSeconds > 0 ? now.AddSeconds(cooldownSeconds).ToString("o") : Convert.ToString(row.ContainsKey("cooldown_until") ? row["cooldown_until"] : null);
-                        state = previousState == "healthy" ? "degraded" : cooldown == null ? "probe_failed" : "cooling";
+                        // Catalog endpoints may be absent while inference works. A failed probe is diagnostic only.
+                        state = previousState == "healthy" ? "degraded" : "probe_failed";
                     }
                 }
                 var safeMessage = SecretRedactor.Redact(message ?? "");
@@ -948,6 +951,9 @@ ON CONFLICT(provider_id,model_id) DO UPDATE SET state=excluded.state,consecutive
         private static JObject ProviderHealthItem(Dictionary<string, object> row, DateTimeOffset now)
         {
             var state = Convert.ToString(row["state"]); var cooldownText = Convert.ToString(row["cooldown_until"]); DateTimeOffset cooldown;
+            var failureKind = Convert.ToString(row["failure_kind"]);
+            // Existing databases may contain artificial cooldowns from older builds. Ignore them immediately.
+            if (Convert.ToString(row["model_id"]) == "*" || failureKind != "rate_limit" && failureKind != "upstream_retry") cooldownText = "";
             var cooling = DateTimeOffset.TryParse(cooldownText, out cooldown) && cooldown > now;
             if (state == "cooling" && !cooling) state = Value(row, "consecutive_failures") > 0 ? "degraded" : Value(row, "probe_failure_count") > 0 ? "probe_failed" : "unknown";
             return new JObject
@@ -1066,6 +1072,16 @@ ON CONFLICT(id) DO UPDATE SET workspace_path=excluded.workspace_path,title=exclu
         {
             if (string.IsNullOrWhiteSpace(requestId)) return "";
             lock (_gate) using (var db = SqliteDb.Open(_path)) return db.ScalarString("SELECT id FROM runs WHERE request_id=?1", requestId) ?? "";
+        }
+
+        // Startup needs availability and schema metadata, not a full-table audit.
+        public JObject StartupHealth()
+        {
+            lock (_gate) using (var db = SqliteDb.Open(_path)) return new JObject
+            {
+                ["path"] = _path, ["schemaVersion"] = db.ScalarString("SELECT value FROM schema_meta WHERE key='schema_version'") ?? "0",
+                ["journalMode"] = db.ScalarString("PRAGMA journal_mode") ?? "", ["integrity"] = "not_checked", ["integrityChecked"] = false
+            };
         }
 
         public JObject Health()
@@ -1270,11 +1286,15 @@ duration_ms=MAX(0,CAST((julianday(?7)-julianday(started_at))*86400000 AS INTEGER
                 store.UpdateRunState("run-failed-child", JobStates.Failed, 0, new JObject { ["error"] = "fixture failure" }.ToString(Formatting.None));
                 var retryRequest = store.PrepareChildRetry("run-failed-child", "run-live");
                 if (retryRequest == null || (int?)retryRequest["attempt"] != 2 || (string)retryRequest["retryOf"] != "run-failed-child") return 60;
-                var cooling = store.RecordProviderProbe("provider-health-test", false, "rate_limit", "429 sk-provider-secret-value", 120, 1, "selftest");
+                var probe = store.RecordProviderProbe("provider-health-test", false, "rate_limit", "429 probe unavailable", 120, 60, "selftest");
+                if ((bool?)probe["available"] != true || (long?)probe["cooldownRemainingSeconds"] != 0) return 65;
+                var local = store.RecordProviderOutcome("provider-health-test", "local-model", false, "network", "network unavailable", 120, 30, "selftest");
+                if ((bool?)local["available"] != true || (long?)local["cooldownRemainingSeconds"] != 0) return 66;
+                var cooling = store.RecordProviderOutcome("provider-health-test", "rate-model", false, "rate_limit", "429 sk-provider-secret-value", 120, 1, "selftest");
                 if ((string)cooling["state"] != "cooling" || (bool?)cooling["available"] != false || ((string)cooling["lastError"] ?? "").Contains("sk-provider-secret-value")) return 46;
                 System.Threading.Thread.Sleep(1100);
-                var recoveredHealth = store.ListProviderHealth("provider-health-test").First as JObject;
-                if (recoveredHealth == null || (bool?)recoveredHealth["available"] != true || (string)recoveredHealth["state"] != "probe_failed") return 47;
+                var recoveredHealth = store.GetProviderHealth("provider-health-test", "rate-model");
+                if (recoveredHealth == null || (bool?)recoveredHealth["available"] != true || (string)recoveredHealth["state"] != "degraded") return 47;
                 var healthy = store.RecordProviderOutcome("provider-health-test", "healthy-model", true, "", "", 85, 0, "selftest");
                 var unavailable = store.RecordProviderOutcome("provider-health-test", "missing-model", false, "model_unavailable", "模型不存在", 91, 300, "selftest");
                 if ((string)unavailable["state"] != "unavailable" || (bool?)unavailable["available"] != false ||

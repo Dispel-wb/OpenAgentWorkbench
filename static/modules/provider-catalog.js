@@ -1,4 +1,5 @@
 const providerPresets = {
+  volcengine: { name:'火山方舟 / 豆包模型（API）', authStyle:'bearer', textProtocol:'openai', textBaseUrl:'https://ark.cn-beijing.volces.com/api/v3', imageBaseUrl:'' },
   siliconflow: { name:'SiliconFlow', authStyle:'bearer', textProtocol:'openai', textBaseUrl:'https://api.siliconflow.cn/v1', imageBaseUrl:'https://api.siliconflow.cn/v1' },
   deepseek: { name:'DeepSeek', authStyle:'bearer', textProtocol:'anthropic', textBaseUrl:'https://api.deepseek.com/anthropic', imageBaseUrl:'' },
   moonshot: { name:'Moonshot / Kimi', authStyle:'bearer', textProtocol:'openai', textBaseUrl:'https://api.moonshot.cn/v1', imageBaseUrl:'' },

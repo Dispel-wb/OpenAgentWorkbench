@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('Local','OpenSource')][string]$Edition = 'Local',
     [string]$VisualStudioRoot = '',
     [string]$WebViewLibraryRoot = '',
@@ -61,8 +61,9 @@ foreach ($required in @($python, $csc, $newtonsoft, $webviewCore, $webviewForms,
 New-Item -ItemType Directory -Path $build -Force | Out-Null
 if ($isOpenSource) {
     $asset = Join-Path $build 'open-agent.png'
-    $icon = Join-Path $build 'open-agent.ico'
-    & $python -c "from PIL import Image,ImageDraw; p=Image.new('RGBA',(256,256),(0,0,0,0)); d=ImageDraw.Draw(p); d.polygon([(128,28),(228,128),(128,228),(28,128)],fill=(20,25,33,255),outline=(117,166,255,255),width=12); d.polygon([(128,72),(184,128),(128,184),(72,128)],outline=(117,166,255,255),width=9); d.ellipse((116,116,140,140),fill=(232,238,248,255)); p.save(r'$asset'); p.save(r'$icon',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+    Copy-Item -LiteralPath (Join-Path $root 'static\assets\open-agent-logo.png') -Destination $asset -Force
+    $icon = Join-Path $root 'static\assets\open-agent.ico'
+    & $python (Join-Path $root 'tools\prepare_brand_icon.py') (Join-Path $root 'static\assets\open-agent-app.png') $icon
 } else {
     & $python -c "from PIL import Image; p=Image.open(r'$asset').convert('RGBA'); box=p.getbbox(); p=p.crop(box); canvas=Image.new('RGBA',(256,256)); p.thumbnail((210,150),Image.Resampling.NEAREST); canvas.alpha_composite(p,((256-p.width)//2,(256-p.height)//2)); canvas.save(r'$icon',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 }
@@ -86,9 +87,17 @@ $arguments = @(
 if ($isOpenSource) { $arguments += '/define:OPEN_SOURCE' }
 
 $resources = [ordered]@{
+    (Join-Path $root 'static\assets\open-agent-logo.png') = 'static.assets.open-agent-logo.png'
+    (Join-Path $root 'static\assets\open-agent-app.png') = 'static.assets.open-agent-app.png'
+    (Join-Path $root 'static\modules\responsive-layout.js') = 'static.modules.responsive-layout.js'
+    (Join-Path $root 'static\modules\collaboration-voice.js') = 'static.modules.collaboration-voice.js'
+
     (Join-Path $root 'static\index.html') = 'static.index.html'
     (Join-Path $root 'static\app.js') = 'static.app.js'
     (Join-Path $root 'static\styles.css') = 'static.styles.css'
+    (Join-Path $root 'static\modules\i18n.js') = 'static.modules.i18n.js'
+    (Join-Path $root 'static\modules\locale-packs.js') = 'static.modules.locale-packs.js'
+    (Join-Path $root 'static\modules\localize-ui.js') = 'static.modules.localize-ui.js'
     (Join-Path $root 'static\modules\ui-store.js') = 'static.modules.ui-store.js'
     (Join-Path $root 'static\modules\document-ui.js') = 'static.modules.document-ui.js'
     (Join-Path $root 'static\modules\workflow-ui.js') = 'static.modules.workflow-ui.js'

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -58,6 +58,16 @@ namespace ClaudeCodeWorkbench
         {
             if (!path.StartsWith("/api/workbench/", StringComparison.Ordinal)) return false;
 
+            if (method == "POST" && path == "/api/workbench/runtime/desktop-agents")
+            {
+                await WriteJson(context.Response, DesktopAgentDiscovery.Scan()); return true;
+            }
+            if (method == "POST" && path == "/api/workbench/runtime/desktop-agents/select")
+            {
+                var body = JsonUtil.ObjectOrEmpty(await ApiServer.ReadBody(context.Request));
+                await WriteJson(context.Response, DesktopAgentDiscovery.Select((string)body["id"])); return true;
+            }
+
             if (method == "GET" && path == "/api/workbench/projects")
             {
                 await WriteJson(context.Response, ListProjects()); return true;
@@ -104,7 +114,7 @@ namespace ClaudeCodeWorkbench
             if (method == "GET" && path.StartsWith("/api/workbench/transcripts/", StringComparison.Ordinal))
             {
                 var id = SafeId(path.Substring("/api/workbench/transcripts/".Length));
-                var file = FindTranscript(id, HttpQuery.Get(context.Request, "workspace") ?? "");
+                var file = FindTranscript(id, HttpQuery.Get(context.Request, "workspace") ?? "", HttpQuery.Get(context.Request, "includeArchived") == "true");
                 if (file == null) { await Error(context.Response, "找不到 Claude transcript", 404); return true; }
                 await WriteJson(context.Response, ParseTranscript(file, true)); return true;
             }
@@ -246,7 +256,7 @@ namespace ClaudeCodeWorkbench
             }
             if (method == "GET" && path == "/api/workbench/runtime/agents")
             {
-                await WriteJson(context.Response, AgentWorkerSdk.Diagnostics(HttpQuery.Get(context.Request, "probe") == "1")); return true;
+                await WriteJson(context.Response, AgentWorkerSdk.Diagnostics(HttpQuery.Get(context.Request, "probe") == "1", null, HttpQuery.Get(context.Request, "selectedOnly") == "1")); return true;
             }
             if (method == "POST" && path == "/api/workbench/runtime/claude/configure")
             {
@@ -443,7 +453,8 @@ namespace ClaudeCodeWorkbench
                 var value = ((string)token["workspace"] ?? "").Trim();
                 if (Directory.Exists(value)) paths.Add(Path.GetFullPath(value));
             }
-            foreach (var file in TranscriptFiles()
+            var registered = SessionLifecycle.RegisteredTranscriptIds();
+            foreach (var file in TranscriptFiles().Where(file => registered.Contains(Path.GetFileNameWithoutExtension(file)))
                 .GroupBy(Path.GetFileNameWithoutExtension, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.OrderByDescending(File.GetLastWriteTimeUtc).First()))
             {
@@ -457,7 +468,8 @@ namespace ClaudeCodeWorkbench
         private JObject ProjectObject(string path)
         {
             var full = Path.GetFullPath(path);
-            var transcripts = TranscriptFiles()
+            var registered = SessionLifecycle.RegisteredTranscriptIds();
+            var transcripts = TranscriptFiles().Where(file => registered.Contains(Path.GetFileNameWithoutExtension(file)))
                 .Where(file => string.Equals(TranscriptCwd(file), full, StringComparison.OrdinalIgnoreCase))
                 .Select(Path.GetFileNameWithoutExtension).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             return new JObject
@@ -496,17 +508,28 @@ namespace ClaudeCodeWorkbench
             JsonUtil.WriteAtomic(IgnoredRegistryFile, new JArray(hidden.OrderBy(value => value)));
         }
 
+        private bool HiddenProject(string workspace)
+        {
+            if (string.IsNullOrWhiteSpace(workspace)) return false;
+            return (JsonUtil.Read(IgnoredRegistryFile, new JArray()) as JArray ?? new JArray())
+                .Values<string>().Where(value => !string.IsNullOrWhiteSpace(value))
+                .Any(value => string.Equals(Path.GetFullPath(value), Path.GetFullPath(workspace), StringComparison.OrdinalIgnoreCase));
+        }
+
         private JArray ListTranscripts(string workspace, string query)
         {
             var normalizedWorkspace = NormalizeExistingDirectory(workspace, false);
+            var registeredIds = SessionLifecycle.RegisteredTranscriptIds();
             var needle = (query ?? "").Trim();
             var result = new List<JObject>();
             foreach (var file in TranscriptFiles()
                 .GroupBy(Path.GetFileNameWithoutExtension, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.OrderByDescending(File.GetLastWriteTimeUtc).First()))
             {
+                if (!registeredIds.Contains(Path.GetFileNameWithoutExtension(file))) continue;
                 var summary = ParseTranscript(file, needle.Length > 0);
                 var cwd = (string)summary["workspace"] ?? "";
+                if (HiddenProject(cwd)) continue;
                 if (normalizedWorkspace.Length > 0 && !string.Equals(cwd, normalizedWorkspace, StringComparison.OrdinalIgnoreCase)) continue;
                 if (needle.Length > 0)
                 {
@@ -527,12 +550,15 @@ namespace ClaudeCodeWorkbench
             catch { return Enumerable.Empty<string>(); }
         }
 
-        private string FindTranscript(string id, string workspace)
+        private string FindTranscript(string id, string workspace, bool includeArchived = false)
         {
+            if (!SessionLifecycle.RegisteredTranscriptIds(includeArchived).Contains(id)) return null;
             var expectedWorkspace = NormalizeExistingDirectory(workspace, false);
             var candidates = TranscriptFiles().Where(file =>
                 string.Equals(Path.GetFileNameWithoutExtension(file), id, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(File.GetLastWriteTimeUtc).ToArray();
+            if (candidates.Length == 0) return null;
+            candidates = candidates.Where(file => !HiddenProject(TranscriptCwd(file))).ToArray();
             if (candidates.Length == 0) return null;
             if (expectedWorkspace.Length == 0) return candidates[0];
             return candidates.FirstOrDefault(file =>
@@ -557,10 +583,28 @@ namespace ClaudeCodeWorkbench
             return "";
         }
 
+        internal static JArray PortableTranscriptMessages(string id)
+        {
+            Guid parsed; if (!Guid.TryParse(id, out parsed)) return null;
+            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects");
+            if (!Directory.Exists(root) || DesktopAgentDiscovery.HasLink(root)) return null;
+            foreach (var project in Directory.EnumerateDirectories(root))
+            {
+                if (DesktopAgentDiscovery.HasLink(project)) continue;
+                var file = Path.Combine(project, id + ".jsonl");
+                if (!File.Exists(file) || DesktopAgentDiscovery.HasLink(file)) continue;
+                if (new FileInfo(file).Length > 128L * 1024 * 1024) throw new IOException("单个会话记录超过便携解析限制，请先在会话界面导出或调整迁移规则");
+                return ParseTranscript(file, true)["messages"] as JArray;
+            }
+            return null;
+        }
+
         private static JObject ParseTranscript(string file, bool includeMessages)
         {
             var messages = new JArray();
+            var inputOrigins = TranscriptInputProvenance.ForSession(Path.GetFileNameWithoutExtension(file));
             var assistantByMessageId = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
+            var turnId = ""; var transcriptLine = 0;
             var title = "";
             var cwd = TranscriptSourceWorkspace(file);
             var branch = "";
@@ -573,6 +617,7 @@ namespace ClaudeCodeWorkbench
 
             foreach (var line in ReadLinesShared(file))
             {
+                transcriptLine++;
                 JObject entry;
                 try { entry = JObject.Parse(line); } catch { continue; }
                 if (cwd.Length == 0) cwd = ((string)entry["workbenchSourceCwd"] ?? (string)entry["cwd"] ?? "").Trim();
@@ -580,19 +625,32 @@ namespace ClaudeCodeWorkbench
                 if ((string)entry["type"] == "ai-title" && !string.IsNullOrWhiteSpace((string)entry["aiTitle"])) title = (string)entry["aiTitle"];
                 var type = (string)entry["type"] ?? "";
                 var source = entry["message"] as JObject;
-                if (type == "user" && source != null)
+                if (type == "user" && source != null && (string)source["role"] != "assistant")
                 {
                     var text = ExtractText(source["content"]);
                     if (text.Length == 0) continue;
-                    if (title.Length == 0) title = OneLine(text, 64);
-                    search.AppendLine(text);
+                    var internalMessage = (bool?)entry["isMeta"] == true || (bool?)entry["isSynthetic"] == true ||
+                        (bool?)entry["isCompactSummary"] == true || entry["toolUseResult"] != null || entry["tool_use_result"] != null || entry["sourceToolAssistantUUID"] != null ||
+                        (source["content"] as JArray ?? new JArray()).OfType<JObject>().Any(b => (string)b["type"] == "tool_result");
+                    var submittedText = text;
+                    JObject origin;
+                    if (!internalMessage && (inputOrigins.TryGetValue(text, out origin) || TranscriptInputProvenance.ForSession(Path.GetFileNameWithoutExtension(file)).TryGetValue(text, out origin)))
+                    {
+                        internalMessage = (bool?)origin["internal"] ?? false;
+                        text = (string)origin["text"] ?? text;
+                    }
+                    if (!internalMessage) turnId = (string)entry["uuid"] ?? "native-user-line-" + transcriptLine;
+                    if (!internalMessage && title.Length == 0) title = OneLine(text, 64);
+                    if (!internalMessage) search.AppendLine(text);
                     if (includeMessages) messages.Add(new JObject
                     {
-                        ["id"] = (string)entry["uuid"] ?? Guid.NewGuid().ToString(), ["role"] = "user", ["text"] = text,
+                        ["id"] = (string)entry["uuid"] ?? Guid.NewGuid().ToString(), ["role"] = internalMessage ? "system" : "user", ["text"] = text,
+                        ["workbenchSubmittedText"] = submittedText != text ? submittedText : null,
+                        ["sourceKind"] = internalMessage ? "core-internal" : "user-input", ["turnId"] = turnId, ["sourceRole"] = "user",
                         ["time"] = (string)entry["timestamp"] ?? created, ["transcript"] = true
                     });
                 }
-                else if (type == "assistant" && source != null)
+                else if (source != null && (type == "assistant" || (string)source["role"] == "assistant"))
                 {
                     var messageId = (string)source["id"] ?? (string)entry["uuid"] ?? Guid.NewGuid().ToString();
                     var text = ExtractText(source["content"]);
@@ -611,19 +669,27 @@ namespace ClaudeCodeWorkbench
                             messageInput + messageOutput + messageCacheRead + messageCacheCreate);
                     }
                     if (!includeMessages) continue;
+                    var assistantKey = turnId + "|" + messageId;
                     JObject message;
-                    if (!assistantByMessageId.TryGetValue(messageId, out message))
+                    if (!assistantByMessageId.TryGetValue(assistantKey, out message))
                     {
                         message = new JObject
                         {
                             ["id"] = (string)entry["uuid"] ?? messageId, ["role"] = "assistant", ["text"] = "",
                             ["time"] = (string)entry["timestamp"] ?? updated, ["providerName"] = model, ["workflow"] = new JArray(), ["transcript"] = true
                         };
-                        assistantByMessageId[messageId] = message;
+                        assistantByMessageId[assistantKey] = message;
                         messages.Add(message);
                     }
                     if (text.Length > 0) message["text"] = JoinText((string)message["text"], text);
                     var blocks = source["content"] as JArray ?? new JArray();
+                    message["turnId"] = turnId; message["coreMessageId"] = messageId; message["sourceRole"] = "assistant";
+                    message["hasToolUse"] = (bool?)message["hasToolUse"] == true || blocks.OfType<JObject>().Any(block => (string)block["type"] == "tool_use");
+                    if (source["stop_reason"]?.Type == JTokenType.String) message["stopReason"] = (string)source["stop_reason"];
+                    var reason = (string)message["stopReason"] ?? "";
+                    if (reason.Length > 0) message["terminalAnswer"] = reason == "end_turn" || reason == "stop_sequence";
+                    else message.Remove("terminalAnswer");
+                    message["incomplete"] = reason == "max_tokens";
                     foreach (var block in blocks.OfType<JObject>())
                     {
                         var blockType = (string)block["type"] ?? "";
@@ -639,7 +705,7 @@ namespace ClaudeCodeWorkbench
                         {
                             ((JArray)message["workflow"]).Add(new JObject
                             {
-                                ["id"] = Guid.NewGuid().ToString(), ["title"] = "思考过程", ["detail"] = Limit((string)block["thinking"], 12000), ["state"] = "done", ["open"] = false
+                                ["id"] = messageId + ":reasoning:" + blocks.IndexOf(block), ["kind"] = "reasoning", ["title"] = "思考过程", ["detail"] = (string)block["thinking"], ["state"] = "done", ["open"] = false, ["expanded"] = false
                             });
                         }
                     }
@@ -1604,6 +1670,8 @@ namespace ClaudeCodeWorkbench
         private JObject UpdateStatus()
         {
             var config = JsonUtil.Read(UpdateChannelFile, new JObject { ["channel"] = "stable", ["manifestUrl"] = "", ["allowUnsignedPreview"] = false }) as JObject ?? new JObject();
+            config["allowUnsignedPreview"] = false;
+            config["signatureRequired"] = true;
             config["currentVersion"] = Program.AppContractVersion;
             config["atomicUpdater"] = !PackageIdentity.IsPackaged;
             config["storeManagedUpdates"] = PackageIdentity.IsPackaged;
@@ -1622,8 +1690,11 @@ namespace ClaudeCodeWorkbench
             if (channel != "stable" && channel != "preview") throw new InvalidOperationException("更新通道仅支持 stable 或 preview");
             var manifestUrl = ((string)body["manifestUrl"] ?? "").Trim();
             if (manifestUrl.Length > 0) ValidateHttpsUrl(manifestUrl, "更新清单");
-            var trusted = new JArray((body["trustedPublisherThumbprints"] as JArray ?? new JArray()).Select(value => NormalizeThumbprint((string)value)).Where(value => value.Length > 0).Distinct());
-            var config = new JObject { ["channel"] = channel, ["manifestUrl"] = manifestUrl, ["allowUnsignedPreview"] = channel == "preview" && ((bool?)body["allowUnsignedPreview"] ?? false), ["trustedPublisherThumbprints"] = trusted, ["updatedAt"] = ProviderStore.NowIso() };
+            var previousConfig = JsonUtil.Read(UpdateChannelFile, new JObject()) as JObject ?? new JObject();
+            if (body["trustedPublisherThumbprints"] != null && !(body["trustedPublisherThumbprints"] is JArray)) throw new ArgumentException("发布者指纹必须为数组");
+            var trusted = new JArray((body["trustedPublisherThumbprints"] as JArray ?? previousConfig["trustedPublisherThumbprints"] as JArray ?? new JArray()).Select(value => NormalizeThumbprint((string)value)).Where(value => value.Length > 0).Distinct());
+            if (trusted.Any(x => ((string)x).Length != 40)) throw new InvalidOperationException("发布者证书指纹必须为 40 位十六进制值");
+            var config = new JObject { ["channel"] = channel, ["manifestUrl"] = manifestUrl, ["allowUnsignedPreview"] = false, ["trustedPublisherThumbprints"] = trusted, ["updatedAt"] = ProviderStore.NowIso() };
             JsonUtil.WriteAtomic(UpdateChannelFile, config); return UpdateStatus();
         }
 
@@ -1634,7 +1705,17 @@ namespace ClaudeCodeWorkbench
             if (manifestUrl.Length == 0) return new JObject { ["configured"] = false, ["channel"] = config["channel"], ["currentVersion"] = Program.AppContractVersion, ["message"] = "尚未配置 HTTPS 发布清单" };
             ValidateHttpsUrl(manifestUrl, "更新清单");
             string text;
-            using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) }) text = await client.GetStringAsync(manifestUrl);
+            using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) })
+            using (var response = await client.GetAsync(manifestUrl, HttpCompletionOption.ResponseHeadersRead))
+            using (var source = await response.Content.ReadAsStreamAsync())
+            using (var target = new MemoryStream())
+            using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15)))
+            {
+                response.EnsureSuccessStatusCode();
+                var buffer = new byte[8192]; int count;
+                while ((count = await source.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) > 0) { if (target.Length + count > 1024 * 1024) throw new InvalidOperationException("更新清单超过 1 MB"); target.Write(buffer, 0, count); }
+                text = Encoding.UTF8.GetString(target.ToArray());
+            }
             JObject manifest; try { manifest = JObject.Parse(text); } catch { throw new InvalidOperationException("更新清单不是有效 JSON"); }
             ValidateReleaseManifest(manifest, (string)config["channel"]);
             var current = ParseAppVersion(Program.AppContractVersion); var available = ParseAppVersion((string)manifest["version"]);
@@ -1646,20 +1727,29 @@ namespace ClaudeCodeWorkbench
             if (PackageIdentity.IsPackaged) throw new InvalidOperationException("Microsoft Store 版本不能替换包内 EXE，请从商店更新");
             var config = UpdateStatus(); var release = body["release"] as JObject ?? throw new InvalidOperationException("缺少 release 清单");
             ValidateReleaseManifest(release, (string)config["channel"]);
+            var checkedRelease = (await CheckUpdate())["release"] as JObject;
+            if (checkedRelease == null || !JToken.DeepEquals(checkedRelease, release)) throw new InvalidOperationException("更新清单已变化或未通过配置的发布源验证，请重新检查更新");
             var version = (string)release["version"]; var url = (string)release["url"]; var expected = ((string)release["sha256"] ?? "").Replace("-", "").ToUpperInvariant();
             var targetRoot = Path.Combine(AppPaths.Data, "updates", SafeId(version.Replace('.', '-'))); Directory.CreateDirectory(targetRoot);
             var staged = Path.Combine(targetRoot, EditionInfo.ExecutableName + ".incoming");
-            using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) })
+            using (var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(5) })
             using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
             {
                 response.EnsureSuccessStatusCode();
                 if (response.Content.Headers.ContentLength > 256L * 1024 * 1024) throw new InvalidOperationException("更新包超过 256 MB");
-                using (var source = await response.Content.ReadAsStreamAsync()) using (var target = File.Create(staged)) await source.CopyToAsync(target);
+                using (var source = await response.Content.ReadAsStreamAsync()) using (var target = File.Create(staged))
+                using (var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(5)))
+                {
+                    var buffer = new byte[65536]; int count;
+                    while ((count = await source.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) > 0) { if (target.Length + count > 256L * 1024 * 1024) throw new InvalidOperationException("更新包超过 256 MB"); await target.WriteAsync(buffer, 0, count, timeout.Token); }
+                }
             }
             if (new FileInfo(staged).Length > 256L * 1024 * 1024 || !string.Equals(NativeUpdater.Sha256(staged), expected, StringComparison.OrdinalIgnoreCase)) { File.Delete(staged); throw new InvalidOperationException("更新包 SHA-256 校验失败"); }
-            var signed = VerifySignedExecutable(staged, config["trustedPublisherThumbprints"] as JArray);
-            if (!signed && ((string)config["channel"] == "stable" || !((bool?)config["allowUnsignedPreview"] ?? false))) { File.Delete(staged); throw new InvalidOperationException("更新包没有受信任的 Authenticode 签名"); }
+            UpdateTrustPolicy.VerifiedSigner(staged);
+            var signed = true;
             var ready = Path.Combine(targetRoot, EditionInfo.ExecutableName); if (File.Exists(ready)) File.Delete(ready); File.Move(staged, ready);
+            JsonUtil.WriteAtomic(ready + ".receipt.json", new JObject { ["product"] = EditionInfo.ProductId, ["target"] = Path.GetFullPath(Process.GetCurrentProcess().MainModule.FileName), ["sha256"] = expected, ["version"] = version });
+            UpdateTrustPolicy.Validate(ready, Process.GetCurrentProcess().MainModule.FileName, expected);
             return new JObject { ["staged"] = true, ["path"] = ready, ["version"] = version, ["sha256"] = expected, ["signed"] = signed, ["applyCommand"] = "--apply-update <staged> <target> <sha256>" };
         }
 
@@ -1675,6 +1765,7 @@ namespace ClaudeCodeWorkbench
             if (expected.Length != 64 || expected.Any(ch => !Uri.IsHexDigit(ch)) || !string.Equals(NativeUpdater.Sha256(staged), expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("安装前 SHA-256 复核失败");
             var target = Path.GetFullPath(Process.GetCurrentProcess().MainModule.FileName);
+            UpdateTrustPolicy.Validate(staged, target, expected);
             if (string.Equals(staged, target, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("更新文件不能与当前程序路径相同");
             NativeHostWatchdog.SignalStop();
             var arguments = "--apply-update " + Quote(staged) + " " + Quote(target) + " " + Quote(expected) + " --parent-pid " + Process.GetCurrentProcess().Id;
@@ -1705,17 +1796,16 @@ namespace ClaudeCodeWorkbench
 
         private static void ValidateHttpsUrl(string value, string label)
         {
-            Uri uri; if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps || string.IsNullOrWhiteSpace(uri.Host)) throw new InvalidOperationException(label + "必须使用有效 HTTPS 地址");
+            Uri uri; if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps || string.IsNullOrWhiteSpace(uri.Host) || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Fragment)) throw new InvalidOperationException(label + "必须使用有效 HTTPS 地址且不能包含凭据或片段");
         }
 
         private static bool VerifySignedExecutable(string path, JArray trustedThumbprints)
         {
             try
             {
-                var certificate = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)); var chain = new X509Chain();
+                var signer = UpdateTrustPolicy.VerifiedSigner(path);
                 var trusted = new HashSet<string>((trustedThumbprints ?? new JArray()).Select(value => NormalizeThumbprint((string)value)), StringComparer.OrdinalIgnoreCase);
-                var chainValid = chain.Build(certificate); var publisherAllowed = trusted.Count == 0 || trusted.Contains(NormalizeThumbprint(certificate.Thumbprint));
-                chain.Dispose(); certificate.Dispose(); return chainValid && publisherAllowed;
+                return trusted.Count > 0 && trusted.Contains(signer);
             }
             catch { return false; }
         }
@@ -1939,7 +2029,7 @@ namespace ClaudeCodeWorkbench
             lock (_terminalGate) { if (_activeTerminalCommands > 0) _activeTerminalCommands--; }
         }
 
-        private bool TryBeginSafeUpdate(out int terminalBlockers)
+        internal bool TryBeginSafeUpdate(out int terminalBlockers)
         {
             lock (_terminalGate)
             {
@@ -2093,7 +2183,7 @@ namespace ClaudeCodeWorkbench
             var sessionId = SafeId(((string)body["sessionId"] ?? "").Trim());
             var harness = ((string)body["harness"] ?? "claude").Trim().ToLowerInvariant();
             if (harness == "dsharness" || harness == "deepseek-harness") harness = "dsh";
-            if (!new[] { "claude", "codex", "pi", "dsh" }.Contains(harness)) throw new InvalidOperationException("不支持的内核工作区：" + harness);
+            if (!new[] { "claude", "codex", "pi", "dsh" }.Contains(harness) && !AcpWorkerCatalog.Contains(harness)) throw new InvalidOperationException("不支持的内核工作区：" + harness);
             var title = OneLine((string)body["title"] ?? "任务", 80);
             var invalid = new HashSet<char>(Path.GetInvalidFileNameChars());
             var buffer = new StringBuilder();
@@ -2116,6 +2206,7 @@ namespace ClaudeCodeWorkbench
             if (!WorkspaceLayout.IsInside(root, workspace)) throw new UnauthorizedAccessException("任务目录超出内核工作区");
             var created = !Directory.Exists(workspace);
             Directory.CreateDirectory(workspace);
+            if (created) SessionLifecycle.TagWorkspace(workspace, sessionId, harness);
             return new JObject { ["workspace"] = workspace, ["root"] = root, ["folderName"] = folderName, ["harness"] = harness, ["created"] = created };
         }
 

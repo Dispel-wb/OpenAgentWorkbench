@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace ClaudeCodeWorkbench
@@ -39,14 +40,16 @@ namespace ClaudeCodeWorkbench
         public static void Initialize()
         {
             foreach (var path in new[] { CliRoot, SharedRoot, Path.Combine(SharedRoot, "skills"), Path.Combine(SharedRoot, "agents"), Path.Combine(SharedRoot, "mcp"), Path.Combine(SharedRoot, "plugins") }) Directory.CreateDirectory(path);
-            foreach (var harness in new[] { "claude", "codex", "pi", "dsh" }) Directory.CreateDirectory(HarnessRoot(harness));
+            foreach (var harness in new[] { "claude", "codex", "pi", "dsh" }.Concat(AcpWorkerCatalog.Ids)) Directory.CreateDirectory(HarnessRoot(harness));
             var manifest = Path.Combine(SharedRoot, "layout.json");
             if (!File.Exists(manifest)) JsonUtil.WriteAtomic(manifest, Snapshot());
         }
         public static JObject Snapshot()
         {
+            var harnessRoots = new JObject();
+            foreach (var harness in new[] { "claude", "codex", "pi", "dsh" }.Concat(AcpWorkerCatalog.Ids)) harnessRoots[harness] = HarnessRoot(harness);
             return new JObject { ["schemaVersion"] = 2, ["unifiedRoot"] = UnifiedRoot, ["cliRoot"] = CliRoot, ["sharedLibrary"] = SharedRoot,
-                ["harnessRoots"] = new JObject { ["claude"] = HarnessRoot("claude"), ["codex"] = HarnessRoot("codex"), ["pi"] = HarnessRoot("pi"), ["dsh"] = HarnessRoot("dsh") },
+                ["harnessRoots"] = harnessRoots,
                 ["shared"] = new JObject { ["skills"] = Path.Combine(SharedRoot, "skills"), ["agents"] = Path.Combine(SharedRoot, "agents"), ["mcp"] = Path.Combine(SharedRoot, "mcp"), ["mcpFile"] = AppPaths.SharedMcpFile, ["plugins"] = Path.Combine(SharedRoot, "plugins") } };
         }
     }

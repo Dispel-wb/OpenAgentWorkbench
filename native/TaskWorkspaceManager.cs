@@ -174,7 +174,10 @@ namespace ClaudeCodeWorkbench
 
                     var add = Git(worktree, "add -A -- " + stageSelector, 30000);
                     if (add.ExitCode != 0) throw new InvalidOperationException("无法固化任务隔离基线：" + NonEmpty(add.Error, add.Output));
-                    var commit = Git(worktree, "-c user.name=Claude-Workbench -c user.email=workbench@localhost commit --no-verify --no-gpg-sign --only -m " + Quote("Workbench apply " + jobId.Substring(0, Math.Min(8, jobId.Length))) + " -- " + selector, 60000);
+                    // This detached task worktree needs a new baseline after an explicit Apply.
+                    // Respect the user's configured identity, hooks and signing policy; never
+                    // fabricate authorship or silently bypass repository controls.
+                    var commit = Git(worktree, "commit --only -m " + Quote("Workbench apply " + jobId.Substring(0, Math.Min(8, jobId.Length))) + " -- " + selector, 60000);
                     if (commit.ExitCode != 0) throw new InvalidOperationException("无法提交任务隔离基线：" + NonEmpty(commit.Error, commit.Output));
 
                     var copiedEvidence = new JArray(copyPlan.Select(item => new JObject { ["path"] = Relative(source, item.Item2), ["sha256"] = item.Item3, ["bytes"] = item.Item4 }));

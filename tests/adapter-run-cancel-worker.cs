@@ -9,7 +9,14 @@ internal static class AdapterRunCancelWorker
     {
         if (args != null && Array.Exists(args, value => value == "--version"))
         {
-            Console.WriteLine("adapter-run-cancel-worker 1.0.0");
+            Console.WriteLine("1.0.0 (adapter-run-cancel-worker test fixture)");
+            return 0;
+        }
+        // This fixture accepts the modern stream-json launch profile. Capability
+        // discovery must exit without waiting for a conversation input line.
+        if (args != null && Array.Exists(args, value => value == "--help"))
+        {
+            Console.WriteLine("--bare --input-format --output-format --permission-mode --include-partial-messages --include-hook-events --forward-subagent-text --replay-user-messages --autocompact --max-turns --effort --permission-prompt-tool --append-system-prompt-file");
             return 0;
         }
         Console.InputEncoding = new UTF8Encoding(false);

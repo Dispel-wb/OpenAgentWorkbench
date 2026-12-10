@@ -14,7 +14,7 @@ function Connect-Host([string]$RuntimePath) {
 }
 function Api($Connection,[string]$Path,[string]$Method='GET',$Body=$null) {
     $request=@{Uri=$Connection.Base+$Path;Headers=$Connection.Headers;Method=$Method}
-    if($null -ne $Body){$request.ContentType='application/json; charset=utf-8';$request.Body=[Text.Encoding]::UTF8.GetBytes(($Body|ConvertTo-Json -Depth 12 -Compress))}
+    if($null -ne $Body){$request.ContentType='application/json; charset=utf-8';$request.Body=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Body -Depth 12 -Compress))}
     Invoke-RestMethod @request
 }
 $root=Join-Path ([IO.Path]::GetTempPath()) ('claude-m2-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($root)|Out-Null
@@ -30,6 +30,7 @@ try {
     $hostProcess=Start-Process -FilePath $Executable -ArgumentList '--host' -WorkingDirectory $workspace -WindowStyle Hidden -PassThru;$connection=Connect-Host $runtimePath
     Api $connection '/api/providers' 'POST' @{id='offline-m2';name='Offline M2';token='stub';authStyle='bearer';text=@{enabled=$true;protocol='openai';baseUrl='http://127.0.0.1:9/v1';models=@('offline')};image=@{enabled=$false;protocol='openai-images';baseUrl='';models=@()}}|Out-Null
     $session=[guid]::NewGuid().ToString()
+    Api $connection '/api/sessions' 'POST' @(@{id=$session;claudeSessionId=$session;workspace=$workspace;title='M2 transcript fixture';started=$true})|Out-Null
     $sourceKey=-join ([IO.Path]::GetFullPath($workspace).ToCharArray()|ForEach-Object{if([char]::IsLetterOrDigit($_)-or $_ -eq '-'-or $_ -eq '_'){$_}else{'-'}})
     $sourceTranscriptDirectory=Join-Path ([Environment]::GetFolderPath('UserProfile')) ('.claude\projects\'+$sourceKey)
     [IO.Directory]::CreateDirectory($sourceTranscriptDirectory)|Out-Null

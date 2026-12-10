@@ -6,7 +6,8 @@ internal static class FakeCodexWorker
     {
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         Console.InputEncoding = new System.Text.UTF8Encoding(false);
-        if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine("codex-cli fixture-1.0"); return 0; }
+        // Advertise a supported CLI version so this protocol fixture reaches the bridge.
+        if (Array.IndexOf(args, "--version") >= 0) { Console.WriteLine("codex-cli 0.163.0"); return 0; }
         var prompt = Console.In.ReadToEnd();
         if (prompt.Contains("fixture-oversize")) { Console.Write(new string('x', 8 * 1024 * 1024 + 1)); Console.Out.Flush(); System.Threading.Thread.Sleep(60000); return 0; }
         if (prompt.Contains("fixture-malformed")) Console.WriteLine("{invalid JSON}");

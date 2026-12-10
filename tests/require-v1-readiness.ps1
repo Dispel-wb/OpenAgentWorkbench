@@ -29,11 +29,11 @@ foreach ($name in $required) {
     $report = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
     if ($report.schemaVersion -ne 1 -or $report.category -cne $name -or $report.status -cne 'passed' -or $report.candidateSha256 -ine $hash) { throw "Evidence is incomplete or for another artifact: $name" }
     if ([string]::IsNullOrWhiteSpace($report.method) -or [string]::IsNullOrWhiteSpace($report.reviewedBy) -or @($report.findings).Count -eq 0) { throw "Evidence lacks method, reviewer or findings: $name" }
-    $completed = [DateTimeOffset]::Parse($report.completedAt)
+    $completed = $(if ($report.completedAt -is [DateTime] -or $report.completedAt -is [DateTimeOffset]) { [DateTimeOffset]$report.completedAt } else { [DateTimeOffset]::Parse([string]$report.completedAt, [Globalization.CultureInfo]::InvariantCulture) })
     if ($completed -gt [DateTimeOffset]::UtcNow) { throw "Evidence completion is in the future: $name" }
     switch ($name) {
         soak {
-            $started = [DateTimeOffset]::Parse($report.startedAt)
+            $started = $(if ($report.startedAt -is [DateTime] -or $report.startedAt -is [DateTimeOffset]) { [DateTimeOffset]$report.startedAt } else { [DateTimeOffset]::Parse([string]$report.startedAt, [Globalization.CultureInfo]::InvariantCulture) })
             if (($completed - $started).TotalHours -lt 72 -or $report.activeDurationSeconds -isnot [ValueType] -or $report.activeDurationSeconds -lt 259200 -or $report.activeDurationSeconds -gt ($completed - $started).TotalSeconds -or $report.failures -ne 0 -or $report.restarts -ne 0 -or $report.agentWorkload -cne 'passed') { throw 'Soak must cover 72 active hours with agent workload and no failures/restarts' }
         }
         windows {

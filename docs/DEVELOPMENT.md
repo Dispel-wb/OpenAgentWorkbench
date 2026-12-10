@@ -2,7 +2,7 @@
 
 ## 最小构建环境
 
-Windows x64、.NET Framework 4.8、PowerShell、Python 3.13 + Pillow 12.3.0。Node.js 用于前端测试与可选 DSHarness，不是 C# Host 的运行依赖。构建所需 Roslyn、WebView2 SDK、Newtonsoft 从固定 NuGet 包恢复，不强制安装 Visual Studio。
+Windows x64、.NET Framework 4.8、PowerShell。CI 使用 Python 3.13 + Pillow 12.3.0；本次本机复现使用 Python 3.12.10 + Pillow 12.3.0。不同工具链的跨机器摘要一致性需另行证明。Node.js 用于前端测试与可选 DSHarness，不是 C# Host 的运行依赖。构建所需 Roslyn、WebView2 SDK、Newtonsoft 从固定 NuGet 包恢复，不强制安装 Visual Studio。
 
 ```powershell
 python -m pip install Pillow==12.3.0
@@ -45,3 +45,9 @@ node .\tests\ui-contract-selftest.js
 需 PowerShell 7、Node.js 和已恢复的 Pi runtime；测试使用锁定编译器，不依赖 Visual Studio Community 安装路径。输出目录必须是新目录，保留之前的失败证据。每个用例使用独立的 EXE 副本和进程，避免按程序路径清理时影响正式安装或长期测试。报告记录候选摘要、测试文件摘要、退出码、超时和日志；运行期间修改候选或已有测试文件会使整轮证据无效。
 
 这套 70 项回归是离线验证，不替代原生键盘/读屏器、干净 Windows 矩阵、付费模型服务、独立安全复核或 72 小时稳定性验收。子进程不继承 Anthropic 令牌与地址形成的默认 Provider；各测试必须显式准备自己的离线配置。100 次故障恢复仍全部执行，并在较慢 CI 主机上单独允许至少 900 秒；Pi 资源稳定性用例执行 60 个循环、20 个循环预热并要求后续句柄增长不超过门槛，单独允许至少 600 秒。其余项使用所配置的超时。
+
+## 语言维护与当前审核
+
+运行 `./restore_locale_tools.ps1` 恢复锁定的 Node 测试依赖，再运行 `node tests/language-settings-selftest.js` 和 `node tests/language-ui-selftest.js`。实机检查使用 `tests/language-ui-visual.ps1`，等待 `interfaceReady` 并把结果绑定到实际 EXE 摘要。语言生成说明见 [LOCALIZATION.md](LOCALIZATION.md)。
+
+现役候选、历史验证适用范围及仍缺的正式版报告统一见 [CERTIFICATION_STATUS_1.0.0.md](CERTIFICATION_STATUS_1.0.0.md)。发布前必须重新冻结最终源码、工具链、依赖和 EXE；不要从旧文档的完成声明推导当前发布资格。

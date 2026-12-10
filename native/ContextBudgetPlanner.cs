@@ -63,7 +63,7 @@ namespace ClaudeCodeWorkbench
             var attachmentHint = BuildAttachmentHint(attachments);
             var promptBeforeSkills = userPrompt + attachmentHint;
             var harness = AgentWorkerSdk.SelectedHarness(payload);
-            var skillCatalog = SkillCatalog.Build(workspace, promptBeforeSkills, harness);
+            var skillCatalog = SkillCatalog.Build(workspace, (string)payload["displayPrompt"] ?? userPrompt, harness);
             var skillHint = SkillCatalog.RoutingHint(skillCatalog);
             var prompt = promptBeforeSkills + skillHint;
             var trustedRuntime = ExtensionTrustPolicy.TrustedRuntimeInputs(workspace);
@@ -395,7 +395,7 @@ namespace ClaudeCodeWorkbench
                     new JObject { ["capability"] = "vision", ["evidence"] = modelCapability["evidence"] });
         }
 
-        private static string BuildAttachmentHint(string[] attachments)
+        internal static string BuildAttachmentHint(string[] attachments)
         {
             if (attachments.Length == 0) return "";
             return "\n\n用户已明确引用以下本地文件。列表中的每一项都是原始文件的绝对路径，不是上传后的副本；请直接从该路径读取。文本、代码、图片或 PDF 优先使用 Read，Office 等格式请使用可用的 Skill 或本地工具解析。不得假装已经读取；若读取失败，请指出具体文件与原因。\n<attached_files>\n" +

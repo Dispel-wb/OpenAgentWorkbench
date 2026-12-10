@@ -80,7 +80,7 @@ namespace ClaudeCodeWorkbench
             ShellId = profile.Id;
             ShellName = profile.Name;
             IntPtr inputRead = IntPtr.Zero, inputWrite = IntPtr.Zero, outputRead = IntPtr.Zero, outputWrite = IntPtr.Zero;
-            IntPtr attributeList = IntPtr.Zero;
+            IntPtr attributeList = IntPtr.Zero, shellEnvironment = IntPtr.Zero;
             var processInfo = new ProcessInformation();
             try
             {
@@ -101,7 +101,8 @@ namespace ClaudeCodeWorkbench
                 // /D disables per-user cmd AutoRun hooks. Those hooks are unnecessary in the
                 // embedded terminal and some shell injectors fail to initialise under ConPTY.
                 var command = new StringBuilder("\"" + profile.Executable + "\"" + (profile.Arguments.Length > 0 ? " " + profile.Arguments : ""));
-                Check(CreateProcess(profile.Executable, command, IntPtr.Zero, IntPtr.Zero, false, ExtendedStartupInfoPresent | CreateUnicodeEnvironment, IntPtr.Zero, workspace, ref startup, out processInfo), "CreateProcess(" + profile.Id + ")");
+                if (profile.Id == "powershell" || profile.Id == "pwsh") shellEnvironment = StandardPowerShellEnvironment(profile);
+                Check(CreateProcess(profile.Executable, command, IntPtr.Zero, IntPtr.Zero, false, ExtendedStartupInfoPresent | CreateUnicodeEnvironment, shellEnvironment, workspace, ref startup, out processInfo), "CreateProcess(" + profile.Id + ")");
                 // Microsoft requires the ConPTY-facing pipe ends to remain open until
                 // the hosted process has connected, then be released by this host.
                 CloseHandle(inputRead); inputRead = IntPtr.Zero; CloseHandle(outputWrite); outputWrite = IntPtr.Zero;
@@ -126,8 +127,24 @@ namespace ClaudeCodeWorkbench
             finally
             {
                 if (attributeList != IntPtr.Zero) { DeleteProcThreadAttributeList(attributeList); Marshal.FreeHGlobal(attributeList); }
+                if (shellEnvironment != IntPtr.Zero) Marshal.FreeHGlobal(shellEnvironment);
                 foreach (var handle in new[] { inputRead, inputWrite, outputRead, outputWrite, processInfo.Process, processInfo.Thread }) if (handle != IntPtr.Zero) CloseHandle(handle);
             }
+        }
+
+        private static IntPtr StandardPowerShellEnvironment(TerminalShellProfile profile)
+        {
+            // A host launched by another PowerShell can inherit that host's private
+            // PSReadLine/module runtime. Use the selected shell's standard paths;
+            // preserve all other variables, including execution policy overrides.
+            var values = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables()) values[(string)entry.Key] = Convert.ToString(entry.Value);
+            var family = profile.Id == "powershell" ? "WindowsPowerShell" : "PowerShell";
+            values["PSModulePath"] = string.Join(Path.PathSeparator.ToString(), new[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), family, "Modules"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), family, "Modules"),
+                Path.Combine(Path.GetDirectoryName(profile.Executable), "Modules") });
+            return Marshal.StringToHGlobalUni(string.Join("\0", values.Select(pair => pair.Key + "=" + pair.Value)) + "\0\0");
         }
 
         private async Task PumpOutput()
@@ -175,13 +192,11 @@ namespace ClaudeCodeWorkbench
         {
             var profiles = new List<TerminalShellProfile>();
             var system = Environment.SystemDirectory;
-            // The desktop process can inherit a third-party PSModulePath. On machines
-            // using AllSigned this may block the embedded shell behind a publisher
-            // trust prompt before the first command is accepted. The override is
-            // process-scoped to this child shell and never changes the user's policy.
-            AddProfile(profiles, "powershell", "Windows PowerShell", Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass");
+            // Respect inherited execution policy, including enterprise AllSigned.
+            // Do not silently bypass it to hide a module publisher prompt.
+            AddProfile(profiles, "powershell", "Windows PowerShell", Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo -NoProfile -NoExit");
             var pwsh = FindPwsh();
-            AddProfile(profiles, "pwsh", "PowerShell 7", pwsh, "-NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass");
+            AddProfile(profiles, "pwsh", "PowerShell 7", pwsh, "-NoLogo -NoProfile -NoExit");
             AddProfile(profiles, "cmd", "Command Prompt", Path.Combine(system, "cmd.exe"), "/D /Q /K");
             AddProfile(profiles, "wsl", "WSL", Path.Combine(system, "wsl.exe"), "");
             return profiles.ToArray();

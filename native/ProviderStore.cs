@@ -153,6 +153,10 @@ namespace ClaudeCodeWorkbench
                 if (evidence["imageGeneration"] == null) evidence["imageGeneration"] = false;
                 if (evidence["contextWindow"] == null) evidence["contextWindow"] = JValue.CreateNull();
                 if (evidence["maxOutputTokens"] == null) evidence["maxOutputTokens"] = JValue.CreateNull();
+                var details = evidence["evidenceDetails"] as JObject ?? new JObject();
+                details["chat"] = "live-chat-response";
+                if (toolsVerified) details["tools"] = "live-tool-call";
+                evidence["evidenceDetails"] = details;
                 evidence["evidence"] = toolsVerified ? "live-chat-tool-call" : "live-chat-response";
                 evidence["sourceUrl"] = sourceUrl ?? "";
                 evidence["checkedAt"] = NowIso();

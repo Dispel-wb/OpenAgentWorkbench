@@ -45,6 +45,8 @@ namespace ClaudeCodeWorkbench
         private bool _stopped;
         private volatile bool _paused;
         private long _lastSentOffset;
+        private long _lastOutputTicks, _outputEvents;
+        private string _outputPhase = "waiting";
         private long _completedInputOffset;
         private long _responseLineOrdinal;
         private long _activeResponseOffset = -1;
@@ -73,14 +75,14 @@ namespace ClaudeCodeWorkbench
             _lastSentOffset = _completedInputOffset;
         }
 
-        public static NativeWorkerHandle Start(JObject request, string outputPath, string errorPath, string statusPath, string pidPath, string inputPath, AgentEventStore eventStore = null, string runId = null, string taskId = null)
+        public static NativeWorkerHandle Start(JObject request, string outputPath, string errorPath, string statusPath, string pidPath, string inputPath, AgentEventStore eventStore = null, string runId = null, string taskId = null, bool startPaused = false)
         {
             var handle = new NativeWorkerHandle((JObject)request.DeepClone(), outputPath, errorPath, statusPath, pidPath, inputPath, eventStore, runId, taskId);
-            handle.StartCore();
+            handle.StartCore(startPaused);
             return handle;
         }
 
-        private void StartCore()
+        private void StartCore(bool startPaused)
         {
             if (_eventStore != null && _runId.Length > 0)
                 _eventStore.TransitionActiveToolCalls(_runId, "failed", "Worker restarted before the Tool returned a result.");
@@ -108,6 +110,11 @@ namespace ClaudeCodeWorkbench
             _jobObject = NativeJobObject.Attach(Process);
             DurableProcessIdentity.Write(_pidPath, Process);
             WriteHeartbeat("starting");
+            if (startPaused && !Pause())
+            {
+                _jobObject.Terminate(1);
+                throw new InvalidOperationException("无法恢复 Worker 暂停态。");
+            }
             _outputTask = Task.Run(() => PumpOutputAsync(_cancel.Token));
             _errorTask = Task.Run(() => PumpErrorAsync(_cancel.Token));
             _inputTask = Task.Run(() => PumpInputAsync(_cancel.Token));
@@ -139,28 +146,8 @@ namespace ClaudeCodeWorkbench
             var timer = Stopwatch.StartNew();
             try
             {
-                var info = new ProcessStartInfo(selected.Value, "--version")
-                {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                    StandardOutputEncoding = Utf8, StandardErrorEncoding = Utf8
-                };
-                using (var process = Process.Start(info))
-                {
-                    var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
-                    if (!process.WaitForExit(8000))
-                    {
-                        try { process.Kill(); } catch { }
-                        result["probeOk"] = false; result["probeError"] = "Claude Code --version 探测超时";
-                    }
-                    else
-                    {
-                        Task.WaitAll(new Task[] { output, error }, 2000);
-                        result["probeOk"] = process.ExitCode == 0;
-                        result["version"] = LimitRuntimeText((output.Result ?? "").Trim(), 300);
-                        result["probeError"] = LimitRuntimeText((error.Result ?? "").Trim(), 1000);
-                        result["exitCode"] = process.ExitCode;
-                    }
-                }
+                result["version"] = LimitRuntimeText(AcpWorkerCatalog.Probe(selected.Value, "--version").Trim(), 300);
+                result["probeOk"] = true; result["probeError"] = "";
             }
             catch (Exception error) { result["probeOk"] = false; result["probeError"] = LimitRuntimeText(error.Message, 1000); }
             result["probeLatencyMs"] = timer.ElapsedMilliseconds;
@@ -200,6 +187,7 @@ namespace ClaudeCodeWorkbench
             AddClaudeCandidate(result, source, Path.Combine(root, "bin", "claude.exe"));
             var package = Path.Combine(root, "node_modules", "@anthropic-ai", "claude-code");
             AddClaudeCandidate(result, source, Path.Combine(package, "bin", "claude.exe"));
+            AddClaudeCandidate(result, source, Path.Combine(package, "cli.js"));
             AddClaudeCandidate(result, source, Path.Combine(package, "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"));
             AddClaudeCandidate(result, source, Path.Combine(package, "node_modules", "@anthropic-ai", "claude-code-win32-arm64", "claude.exe"));
         }
@@ -224,13 +212,14 @@ namespace ClaudeCodeWorkbench
 
         internal static List<string> BuildClaudeArguments(JObject request)
         {
+            if (new[] { "1.0.128", "2.0.77" }.Contains((string)request["claudeCliVersion"])) return BuildClaudeLegacyArguments(request);
             var maxTurns = Math.Max(10, Math.Min(500, (int?)request["maxTurns"] ?? 100));
             var args = new List<string>
             {
                 "-p", "--bare", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--include-partial-messages", "--include-hook-events", "--forward-subagent-text", "--replay-user-messages",
                 "--autocompact", "auto", "--verbose", "--max-turns", maxTurns.ToString(),
-                "--model", (string)request["model"] ?? "", "--effort", (string)request["effort"] ?? "high"
+                "--model", (string)request["model"] ?? "", "--effort", (string)request["effort"] == "off" ? "low" : (string)request["effort"] ?? "high"
             };
             if ((bool?)request["resume"] ?? false) { args.Add("--resume"); args.Add((string)request["sessionId"] ?? ""); }
             else { args.Add("--session-id"); args.Add((string)request["sessionId"] ?? ""); }
@@ -276,6 +265,32 @@ namespace ClaudeCodeWorkbench
             var trustedAgents = request["trustedAgents"] as JObject;
             if (trustedAgents != null && trustedAgents.Count > 0) { args.Add("--agents"); args.Add(trustedAgents.ToString(Newtonsoft.Json.Formatting.None)); }
             if (!brokerEnabled) AddRepeated(args, "--allowed-tools", request["allowedTools"] as JArray);
+            AddRepeated(args, "--disallowed-tools", request["disallowedTools"] as JArray);
+            AddRepeated(args, "--add-dir", request["addDirs"] as JArray);
+            return args;
+        }
+
+        private static List<string> BuildClaudeLegacyArguments(JObject request)
+        {
+            var version = (string)request["claudeCliVersion"];
+            var mode = PermissionModeContract.Normalize((string)request["permissionMode"]);
+            if ((bool?)request["permissionBrokerEnabled"] ?? false)
+                throw new InvalidOperationException("Claude Code " + version + " 不支持工作台审批工具；请更新到 2.1.304 或选无需审批的模式。");
+            if (mode != "plan" && mode != "readonly" && !PermissionModeContract.IsFullAccess(mode))
+                throw new InvalidOperationException("Claude Code " + version + " 没有与当前工作台权限等价的参数；仅支持规划/只读或用户显式选择的完整权限。");
+            var args = new List<string> { "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--include-partial-messages", "--replay-user-messages", "--verbose", "--model", (string)request["model"] ?? "" };
+            args.Add((bool?)request["resume"] ?? false ? "--resume" : "--session-id");
+            args.Add((string)request["sessionId"] ?? "");
+            if (PermissionModeContract.IsFullAccess(mode)) args.Add("--dangerously-skip-permissions");
+            else { args.Add("--permission-mode"); args.Add("plan"); }
+            var configs = (request["mcpConfigs"] as JArray ?? new JArray()).Values<string>().Where(value => !string.IsNullOrWhiteSpace(value)).ToArray();
+            if (configs.Length > 0) { args.Add("--strict-mcp-config"); args.Add("--mcp-config"); args.AddRange(configs); }
+            var instructions = (string)request["trustedInstructionPath"] ?? "";
+            if (instructions.Length > 0) { args.Add("--append-system-prompt"); args.Add(File.ReadAllText(instructions, Utf8)); }
+            var agents = request["trustedAgents"] as JObject;
+            if (agents != null && agents.Count > 0) { args.Add("--agents"); args.Add(agents.ToString(Newtonsoft.Json.Formatting.None)); }
+            AddRepeated(args, "--allowed-tools", request["allowedTools"] as JArray);
             AddRepeated(args, "--disallowed-tools", request["disallowedTools"] as JArray);
             AddRepeated(args, "--add-dir", request["addDirs"] as JArray);
             return args;
@@ -382,12 +397,17 @@ namespace ClaudeCodeWorkbench
                                     if (length == 0) continue;
                                     Utf8.GetString(lineBytes, 0, length);
                                     _terminalSeen = false; _terminalFailed = false;
+                                    // Reserve the completion offset before the child can emit a result.
+                                    // A fast worker may answer during WriteAsync/FlushAsync.
+                                    lock (_inputGate)
+                                    {
+                                        _lastSentOffset = chunkStart + index + 1;
+                                        _pendingInputOffsets.Enqueue(_lastSentOffset);
+                                    }
+                                    WriteInputState();
                                     await Process.StandardInput.BaseStream.WriteAsync(lineBytes, 0, length, token);
                                     await Process.StandardInput.BaseStream.WriteAsync(new byte[] { (byte)'\n' }, 0, 1, token);
                                     await Process.StandardInput.BaseStream.FlushAsync(token);
-                                    _lastSentOffset = chunkStart + index + 1;
-                                    lock (_inputGate) _pendingInputOffsets.Enqueue(_lastSentOffset);
-                                    WriteInputState();
                                 }
                             }
                         }
@@ -399,6 +419,17 @@ namespace ClaudeCodeWorkbench
                 catch (ObjectDisposedException) { break; }
                 catch (InvalidOperationException) { break; }
             }
+        }
+
+        private static bool BlocksAutomaticContinuation(JObject value)
+        {
+            if (value == null || !string.IsNullOrWhiteSpace((string)value["parent_tool_use_id"])) return false;
+            var streamEvent = value["event"] as JObject;
+            if ((string)streamEvent?["type"] == "message_delta" && (string)(streamEvent?["delta"] as JObject)?["stop_reason"] == "max_tokens") return true;
+            if ((string)value["type"] != "user" || (bool?)value["isMeta"] != true) return false;
+            var content = (value["message"] as JObject)?["content"];
+            var text = content?.Type == JTokenType.String ? (string)content : string.Join("\n", (content as JArray ?? new JArray()).OfType<JObject>().Where(block => (string)block["type"] == "text").Select(block => (string)block["text"]));
+            return (text ?? "").StartsWith("Output token limit hit.", StringComparison.Ordinal);
         }
 
         private async Task PumpOutputAsync(CancellationToken token)
@@ -448,6 +479,20 @@ namespace ClaudeCodeWorkbench
                         JObject value = null;
                         try { value = JObject.Parse(line); RecordCompactionEvidence(value); }
                         catch (Exception error) { CrashLog.Handled("NativeWorkerOutputParse", error); }
+                        System.Threading.Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
+                        System.Threading.Interlocked.Increment(ref _outputEvents);
+                        var streamEvent = value?["event"] as JObject;
+                        var deltaType = (string)(streamEvent?["delta"] as JObject)?["type"];
+                        if (deltaType == "thinking_delta" || (string)value?["subtype"] == "thinking_tokens") _outputPhase = "thinking";
+                        else if (deltaType == "text_delta") _outputPhase = "answer";
+                        else if ((string)(streamEvent?["content_block"] as JObject)?["type"] == "tool_use") _outputPhase = "tool";
+                        if (BlocksAutomaticContinuation(value))
+                        {
+                            if (!PersistDurableEvents(pendingEvents)) { FailOutputPersistence(); return; }
+                            MarkInputCompleted(); _terminalSeen = true; _terminalFailed = true;
+                            StopInternal(JobStates.Failed, "output_limit", "模型达到单轮输出上限，已停止核心自动续接，避免将内部消息反复送回模型。已保留收到的输出和文件；请调整思考强度或明确发送下一条要求。", true);
+                            return;
+                        }
                         var isResult = string.Equals((string)value?["type"], "result", StringComparison.Ordinal);
                         if ((pendingEvents.Count >= 32 || isResult) && !PersistDurableEvents(pendingEvents)) { FailOutputPersistence(); return; }
                         if (!isResult) continue;
@@ -620,6 +665,8 @@ namespace ClaudeCodeWorkbench
                 JsonUtil.WriteAtomic(_heartbeatPath, new JObject
                 {
                     ["worker"] = "native", ["harness"] = _workerHarness, ["pid"] = ProcessId, ["state"] = state,
+                    ["outputPhase"] = _outputPhase, ["outputEvents"] = System.Threading.Interlocked.Read(ref _outputEvents),
+                    ["lastOutputUtcTicks"] = System.Threading.Interlocked.Read(ref _lastOutputTicks),
                     ["updatedAt"] = ProviderStore.NowIso(), ["leaseUntil"] = DateTimeOffset.Now.AddSeconds(8).ToString("o")
                 });
             }
@@ -715,7 +762,7 @@ namespace ClaudeCodeWorkbench
         {
             lock (_statusGate)
             {
-                if (_stopped || _disposed) return;
+                if (_disposed) return;
                 _stopped = true;
             }
             try { Process.StandardInput.Close(); } catch { }
@@ -748,6 +795,7 @@ namespace ClaudeCodeWorkbench
             try { _cancel.Cancel(); } catch { }
             try { if (_jobObject != null) _jobObject.Terminate(1); } catch { }
             try { if (IsAlive) Process.Kill(); } catch { }
+            if (IsAlive && !Process.WaitForExit(5000)) throw new InvalidOperationException("核心进程尚未退出，保留会话占用状态，请稍后重试");
             WriteHeartbeat(heartbeatState);
             WriteStatus(runState, runState == JobStates.Completed ? 0 : 1, reason);
             if (_eventStore != null) _eventStore.UpdateRunState(_runId, runState, ProcessId, new JObject { ["reason"] = reason }.ToString(Newtonsoft.Json.Formatting.None));

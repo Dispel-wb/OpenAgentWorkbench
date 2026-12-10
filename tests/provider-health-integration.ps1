@@ -114,6 +114,11 @@ try {
     $auth = @($health | Where-Object { $_.providerId -eq 'auth-provider' -and $_.model -eq 'auth-model' })[0]
     if ($healthy.state -ne 'healthy' -or [long]$healthy.successCount -lt 1) { throw 'Healthy execution was not persisted' }
     if ($cooling.state -ne 'cooling' -or $cooling.failureKind -ne 'rate_limit') { throw 'Cooling execution was not persisted' }
+    if ([long]$auth.cooldownRemainingSeconds -ne 0) { throw 'Authentication errors imposed an artificial cooldown' }
+    $failedDiscoveryStatus=0
+    try { Api $connection '/api/providers/discover' 'POST' @{providerId='healthy-provider';baseUrl='http://127.0.0.1:9';authStyle='bearer'} | Out-Null } catch { $failedDiscoveryStatus=[int]$_.Exception.Response.StatusCode }
+    $afterProbe=Api $connection '/api/providers/health?providerId=healthy-provider'
+    if (@($afterProbe | Where-Object { [long]$_.cooldownRemainingSeconds -gt 0 }).Count -ne 0) { throw 'Failed catalog probe blocked working inference' }
     $healthJson = $health | ConvertTo-Json -Depth 18 -Compress
     if ($healthJson.Contains('sk-provider-health-secret-value') -or $healthJson.Contains('stub-')) { throw 'Provider health endpoint leaked a token' }
     if (-not $auth.lastError.Contains('[REDACTED]')) { throw 'Authentication error was not visibly redacted' }
@@ -138,7 +143,9 @@ catch {
     throw
 }
 finally {
-    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $Executable -or $_.ExecutablePath -eq $fake } |
+    if ($connection -and $connection.Runtime.pid) { Stop-Process -Id ([int]$connection.Runtime.pid) -Force -ErrorAction SilentlyContinue }
+    if ($hostProcess -and -not $hostProcess.HasExited) { $hostProcess.Kill() }
+    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $fake } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Remove-Item Env:CLAUDE_GUI_WORKSPACE,Env:CLAUDE_GUI_ROOT,Env:CLAUDE_GUI_CLAUDE_EXE,Env:CLAUDE_GUI_TEST_MODE,Env:CLAUDE_GUI_MUTEX_SCOPE -ErrorAction SilentlyContinue
 }

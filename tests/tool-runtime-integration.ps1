@@ -64,6 +64,12 @@ try {
     $shapeStream = Get-Content -LiteralPath (Join-Path $root ".claude-gui-v2\runs\$($shape.jobId)\stream.jsonl") -Raw -Encoding UTF8
     if (-not $shapeStream.Contains('worker message may be a scalar')) { throw 'Scalar-message Worker event was lost during durable sanitization' }
 
+    $longSession=[guid]::NewGuid().ToString()
+    $long=Api $connection '/api/chat/start' 'POST' @{
+        workspace=$root;prompt='tool-runtime-long';sessionId=$longSession;claudeSessionId=$longSession;resume=$false
+        providerId='offline-tool-runtime';model='offline-model';effort='low';permissionMode='readonly'
+        attachments=@();allowedDirs=@();allowedTools=@();disallowedTools=@();toolRuntimePolicy=@{maxDurationSeconds=15}
+    }
     $timeoutSession = [guid]::NewGuid().ToString()
     $timeout = Api $connection '/api/chat/start' 'POST' @{
         workspace=$root;prompt='tool-runtime-timeout';sessionId=$timeoutSession;claudeSessionId=$timeoutSession;resume=$false
@@ -79,6 +85,11 @@ try {
     if ([int]$timeoutRequest.toolRuntimePolicy.maxDurationSeconds -ne 1 -or $timeoutRequest.toolRuntimePolicy.timeoutAction -ne 'cancel_run') { throw 'Tool Runtime policy was not persisted into request.json' }
     $timeoutStream = Get-Content -LiteralPath (Join-Path $root ".claude-gui-v2\runs\$($timeout.jobId)\stream.jsonl") -Raw -Encoding UTF8
     if ($timeoutStream.Contains('sk-fixture-tool-runtime-secret')) { throw 'Tool secret leaked into stream.jsonl' }
+    $longPoll=Wait-Until {Api $connection "/api/chat/poll/$($long.jobId)?after=0"} {param($v)$v.status.state-eq'completed'} 20
+    $longEvidence=Api $connection "/api/chat/evidence/$($long.jobId)"
+    if($longEvidence.summary.timedOutTools-ne0-or$longEvidence.tools[0].state-ne'completed'){throw 'Unrelated timeout killed or corrupted the silent long tool'}
+    $health=Api $connection '/api/providers/health?providerId=offline-tool-runtime'
+    if(@($health|Where-Object{[long]$_.cooldownRemainingSeconds-gt0}).Count-gt0){throw 'Local tool timeout created upstream cooldown'}
 
     $cancelSession = [guid]::NewGuid().ToString()
     $cancel = Api $connection '/api/chat/start' 'POST' @{
@@ -93,7 +104,7 @@ try {
     if ([int]$cancelEvidence.summary.cancelledTools -ne 1 -or [int]$cancelEvidence.summary.timedOutTools -ne 0) { throw 'Cancelled ToolCall evidence is incorrect' }
 
     [pscustomobject]@{
-        ScalarMessageEvent='OK';ToolTimeout='OK';TimeoutTerminatesRun='OK';UserCancellation='OK';SecretRedaction='OK';PolicyPersistence='OK'
+        ScalarMessageEvent='OK';ToolTimeout='OK';TimeoutTerminatesRun='OK';LongToolIsolation='OK';NoLocalCooldown='OK';UserCancellation='OK';SecretRedaction='OK';PolicyPersistence='OK'
         TimeoutRun=$timeout.jobId;CancelledRun=$cancel.jobId;Workspace=$root
     } | Format-List
 }

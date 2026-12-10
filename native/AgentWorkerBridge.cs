@@ -19,6 +19,7 @@ namespace ClaudeCodeWorkbench
             try
             {
                 var config = JsonUtil.Read(configPath, null) as JObject;
+                if ((string)config?["transport"] == "acp" && AcpWorkerCatalog.Contains((string)config["harness"])) return AcpWorkerBridge.Run(config);
                 if ((string)config?["harness"] == "dsh") return DshWorkerBridge.Run(config);
                 if ((string)config?["harness"] == "pi") return PiWorkerBridge.Run(config);
                 if (config == null || (string)config["harness"] != "codex") throw new InvalidDataException("Agent Worker bridge configuration is invalid.");

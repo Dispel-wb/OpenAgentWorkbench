@@ -1,0 +1,498 @@
+{
+  "保存": {
+    "ar": "حفظ",
+    "de": "Speichern",
+    "en": "Save",
+    "es": "Guardar",
+    "fr": "Enregistrer",
+    "ja": "保存",
+    "ko": "저장",
+    "pt": "Salvar",
+    "ru": "Сохранить"
+  },
+  "取消": {
+    "ar": "إلغاء",
+    "de": "Abbrechen",
+    "en": "Cancel",
+    "es": "Cancelar",
+    "fr": "Annuler",
+    "ja": "キャンセル",
+    "ko": "취소",
+    "pt": "Cancelar",
+    "ru": "Отмена"
+  },
+  "本地自用版": {
+    "ar": "الإصدار المحلي",
+    "de": "Lokale Edition",
+    "en": "Local Edition",
+    "es": "Edición local",
+    "fr": "Édition locale",
+    "ja": "ローカル版",
+    "ko": "로컬 버전",
+    "pt": "Edição local",
+    "ru": "Локальная версия"
+  },
+  "本地自用版 · Desktop": {
+    "ar": "الإصدار المحلي · Desktop",
+    "de": "Lokale Edition · Desktop",
+    "en": "Local Edition · Desktop",
+    "es": "Edición local · Desktop",
+    "fr": "Édition locale · Desktop",
+    "ja": "ローカル版 · Desktop",
+    "ko": "로컬 버전 · Desktop",
+    "pt": "Edição local · Desktop",
+    "ru": "Локальная версия · Desktop"
+  },
+  "OpenAI Plugins 文档": {
+    "ar": "وثائق OpenAI Plugins",
+    "de": "OpenAI Plugins-Dokumentation",
+    "en": "OpenAI Plugins documentation",
+    "es": "Documentación de OpenAI Plugins",
+    "fr": "Documentation OpenAI Plugins",
+    "ja": "OpenAI Plugins ドキュメント",
+    "ko": "OpenAI Plugins 문서",
+    "pt": "Documentação do OpenAI Plugins",
+    "ru": "Документация OpenAI Plugins"
+  },
+  "OpenAI-compatible（自动适配）": {
+    "ar": "متوافق مع OpenAI (تكييف تلقائي)",
+    "de": "OpenAI-kompatibel (automatisch)",
+    "en": "OpenAI-compatible (automatic)",
+    "es": "Compatible con OpenAI (automático)",
+    "fr": "Compatible OpenAI (automatique)",
+    "ja": "OpenAI 互換（自動対応）",
+    "ko": "OpenAI 호환 (자동)",
+    "pt": "Compatível com OpenAI (automático)",
+    "ru": "Совместимый с OpenAI (автоматически)"
+  },
+  "PDF 阅读器": {
+    "ar": "قارئ PDF",
+    "de": "PDF-Reader",
+    "en": "PDF reader",
+    "es": "Lector de PDF",
+    "fr": "Lecteur PDF",
+    "ja": "PDF ビューアー",
+    "ko": "PDF 뷰어",
+    "pt": "Leitor de PDF",
+    "ru": "Просмотр PDF"
+  },
+  "Windows 登录启动": {
+    "ar": "التشغيل عند تسجيل الدخول إلى Windows",
+    "de": "Beim Windows-Anmelden starten",
+    "en": "Start at Windows sign-in",
+    "es": "Iniciar al acceder a Windows",
+    "fr": "Démarrer à la connexion Windows",
+    "ja": "Windows ログイン時に起動",
+    "ko": "Windows 로그인 시 시작",
+    "pt": "Iniciar ao entrar no Windows",
+    "ru": "Запуск при входе в Windows"
+  },
+  "ZIP · PNG + CSS + JSON 皮肤包": {
+    "ar": "حزمة سمات ZIP · PNG + CSS + JSON",
+    "de": "ZIP · PNG + CSS + JSON-Skinpaket",
+    "en": "ZIP · PNG + CSS + JSON skin pack",
+    "es": "Paquete de temas ZIP · PNG + CSS + JSON",
+    "fr": "Pack de thèmes ZIP · PNG + CSS + JSON",
+    "ja": "ZIP · PNG + CSS + JSON スキンパック",
+    "ko": "ZIP · PNG + CSS + JSON 스킨 팩",
+    "pt": "Pacote de temas ZIP · PNG + CSS + JSON",
+    "ru": "Пакет оформления ZIP · PNG + CSS + JSON"
+  },
+  "停止": {
+    "ar": "إيقاف",
+    "de": "Stoppen",
+    "en": "Stop",
+    "es": "Detener",
+    "fr": "Arrêter",
+    "ja": "停止",
+    "ko": "중지",
+    "pt": "Parar",
+    "ru": "Остановить"
+  },
+  "暂停": {
+    "ar": "إيقاف مؤقت",
+    "de": "Pausieren",
+    "en": "Pause",
+    "es": "Pausar",
+    "fr": "Mettre en pause",
+    "ja": "一時停止",
+    "ko": "일시 중지",
+    "pt": "Pausar",
+    "ru": "Приостановить"
+  },
+  "继续": {
+    "ar": "متابعة",
+    "de": "Fortsetzen",
+    "en": "Resume",
+    "es": "Continuar",
+    "fr": "Reprendre",
+    "ja": "再開",
+    "ko": "계속",
+    "pt": "Continuar",
+    "ru": "Продолжить"
+  },
+  "重试": {
+    "ar": "إعادة المحاولة",
+    "de": "Erneut versuchen",
+    "en": "Retry",
+    "es": "Reintentar",
+    "fr": "Réessayer",
+    "ja": "再試行",
+    "ko": "다시 시도",
+    "pt": "Tentar novamente",
+    "ru": "Повторить"
+  },
+  "新建": {
+    "ar": "إنشاء",
+    "de": "Neu",
+    "en": "New",
+    "es": "Nuevo",
+    "fr": "Nouveau",
+    "ja": "新規作成",
+    "ko": "새로 만들기",
+    "pt": "Novo",
+    "ru": "Создать"
+  },
+  "删除": {
+    "ar": "حذف",
+    "de": "Löschen",
+    "en": "Delete",
+    "es": "Eliminar",
+    "fr": "Supprimer",
+    "ja": "削除",
+    "ko": "삭제",
+    "pt": "Excluir",
+    "ru": "Удалить"
+  },
+  "编辑": {
+    "ar": "تحرير",
+    "de": "Bearbeiten",
+    "en": "Edit",
+    "es": "Editar",
+    "fr": "Modifier",
+    "ja": "編集",
+    "ko": "편집",
+    "pt": "Editar",
+    "ru": "Изменить"
+  },
+  "打开": {
+    "ar": "فتح",
+    "de": "Öffnen",
+    "en": "Open",
+    "es": "Abrir",
+    "fr": "Ouvrir",
+    "ja": "開く",
+    "ko": "열기",
+    "pt": "Abrir",
+    "ru": "Открыть"
+  },
+  "关闭": {
+    "ar": "إغلاق",
+    "de": "Schließen",
+    "en": "Close",
+    "es": "Cerrar",
+    "fr": "Fermer",
+    "ja": "閉じる",
+    "ko": "닫기",
+    "pt": "Fechar",
+    "ru": "Закрыть"
+  },
+  "返回": {
+    "ar": "رجوع",
+    "de": "Zurück",
+    "en": "Back",
+    "es": "Volver",
+    "fr": "Retour",
+    "ja": "戻る",
+    "ko": "뒤로",
+    "pt": "Voltar",
+    "ru": "Назад"
+  },
+  "启用": {
+    "ar": "تمكين",
+    "de": "Aktivieren",
+    "en": "Enable",
+    "es": "Activar",
+    "fr": "Activer",
+    "ja": "有効にする",
+    "ko": "활성화",
+    "pt": "Ativar",
+    "ru": "Включить"
+  },
+  "停用": {
+    "ar": "تعطيل",
+    "de": "Deaktivieren",
+    "en": "Disable",
+    "es": "Desactivar",
+    "fr": "Désactiver",
+    "ja": "無効にする",
+    "ko": "비활성화",
+    "pt": "Desativar",
+    "ru": "Отключить"
+  },
+  "禁用": {
+    "ar": "تعطيل",
+    "de": "Deaktivieren",
+    "en": "Disable",
+    "es": "Desactivar",
+    "fr": "Désactiver",
+    "ja": "無効にする",
+    "ko": "비활성화",
+    "pt": "Desativar",
+    "ru": "Отключить"
+  },
+  "安装": {
+    "ar": "تثبيت",
+    "de": "Installieren",
+    "en": "Install",
+    "es": "Instalar",
+    "fr": "Installer",
+    "ja": "インストール",
+    "ko": "설치",
+    "pt": "Instalar",
+    "ru": "Установить"
+  },
+  "卸载": {
+    "ar": "إلغاء التثبيت",
+    "de": "Deinstallieren",
+    "en": "Uninstall",
+    "es": "Desinstalar",
+    "fr": "Désinstaller",
+    "ja": "アンインストール",
+    "ko": "제거",
+    "pt": "Desinstalar",
+    "ru": "Удалить"
+  },
+  "更新": {
+    "ar": "تحديث",
+    "de": "Aktualisieren",
+    "en": "Update",
+    "es": "Actualizar",
+    "fr": "Mettre à jour",
+    "ja": "更新",
+    "ko": "업데이트",
+    "pt": "Atualizar",
+    "ru": "Обновить"
+  },
+  "保存中…": {
+    "ar": "جارٍ الحفظ…",
+    "de": "Wird gespeichert…",
+    "en": "Saving…",
+    "es": "Guardando…",
+    "fr": "Enregistrement…",
+    "ja": "保存中…",
+    "ko": "저장 중…",
+    "pt": "Salvando…",
+    "ru": "Сохранение…"
+  },
+  "保存失败：": {
+    "ar": "فشل الحفظ: ",
+    "de": "Speichern fehlgeschlagen: ",
+    "en": "Save failed: ",
+    "es": "Error al guardar: ",
+    "fr": "Échec de l’enregistrement : ",
+    "ja": "保存に失敗しました：",
+    "ko": "저장 실패: ",
+    "pt": "Falha ao salvar: ",
+    "ru": "Не удалось сохранить: "
+  },
+  "失败": {
+    "ar": "فشل",
+    "de": "Fehlgeschlagen",
+    "en": "Failed",
+    "es": "Error",
+    "fr": "Échec",
+    "ja": "失敗",
+    "ko": "실패",
+    "pt": "Falhou",
+    "ru": "Ошибка"
+  },
+  "超时": {
+    "ar": "انتهت المهلة",
+    "de": "Zeitüberschreitung",
+    "en": "Timed out",
+    "es": "Tiempo agotado",
+    "fr": "Délai dépassé",
+    "ja": "タイムアウト",
+    "ko": "시간 초과",
+    "pt": "Tempo esgotado",
+    "ru": "Время ожидания истекло"
+  },
+  "待发送": {
+    "ar": "في انتظار الإرسال",
+    "de": "Ausstehend",
+    "en": "Pending",
+    "es": "Pendiente de envío",
+    "fr": "En attente d’envoi",
+    "ja": "送信待ち",
+    "ko": "전송 대기",
+    "pt": "Aguardando envio",
+    "ru": "Ожидает отправки"
+  },
+  "刷新": {
+    "ar": "تحديث",
+    "de": "Aktualisieren",
+    "en": "Refresh",
+    "es": "Actualizar",
+    "fr": "Actualiser",
+    "ja": "再読み込み",
+    "ko": "새로 고침",
+    "pt": "Atualizar",
+    "ru": "Обновить"
+  },
+  "收起": {
+    "ar": "طي",
+    "de": "Einklappen",
+    "en": "Collapse",
+    "es": "Contraer",
+    "fr": "Réduire",
+    "ja": "折りたたむ",
+    "ko": "접기",
+    "pt": "Recolher",
+    "ru": "Свернуть"
+  },
+  "展开本段": {
+    "ar": "توسيع هذا القسم",
+    "de": "Abschnitt ausklappen",
+    "en": "Expand section",
+    "es": "Expandir sección",
+    "fr": "Développer cette section",
+    "ja": "このセクションを展開",
+    "ko": "이 섹션 펼치기",
+    "pt": "Expandir seção",
+    "ru": "Развернуть раздел"
+  },
+  "收起本段": {
+    "ar": "طي هذا القسم",
+    "de": "Abschnitt einklappen",
+    "en": "Collapse section",
+    "es": "Contraer sección",
+    "fr": "Réduire cette section",
+    "ja": "このセクションを折りたたむ",
+    "ko": "이 섹션 접기",
+    "pt": "Recolher seção",
+    "ru": "Свернуть раздел"
+  },
+  "拒绝": {
+    "ar": "رفض",
+    "de": "Ablehnen",
+    "en": "Deny",
+    "es": "Denegar",
+    "fr": "Refuser",
+    "ja": "拒否",
+    "ko": "거부",
+    "pt": "Negar",
+    "ru": "Отклонить"
+  },
+  "允许一次": {
+    "ar": "السماح مرة واحدة",
+    "de": "Einmal erlauben",
+    "en": "Allow once",
+    "es": "Permitir una vez",
+    "fr": "Autoriser une fois",
+    "ja": "一度だけ許可",
+    "ko": "한 번 허용",
+    "pt": "Permitir uma vez",
+    "ru": "Разрешить один раз"
+  },
+  "只读": {
+    "ar": "للقراءة فقط",
+    "de": "Schreibgeschützt",
+    "en": "Read-only",
+    "es": "Solo lectura",
+    "fr": "Lecture seule",
+    "ja": "読み取り専用",
+    "ko": "읽기 전용",
+    "pt": "Somente leitura",
+    "ru": "Только чтение"
+  },
+  "权限": {
+    "ar": "الأذونات",
+    "de": "Berechtigungen",
+    "en": "Permissions",
+    "es": "Permisos",
+    "fr": "Autorisations",
+    "ja": "権限",
+    "ko": "권한",
+    "pt": "Permissões",
+    "ru": "Разрешения"
+  },
+  "检查点名称": {
+    "ar": "اسم نقطة التحقق",
+    "de": "Name des Prüfpunkts",
+    "en": "Checkpoint name",
+    "es": "Nombre del punto de control",
+    "fr": "Nom du point de contrôle",
+    "ja": "チェックポイント名",
+    "ko": "체크포인트 이름",
+    "pt": "Nome do ponto de controle",
+    "ru": "Название контрольной точки"
+  },
+  "撤销本机信任": {
+    "ar": "إلغاء الثقة بهذا الجهاز",
+    "de": "Vertrauen auf diesem Gerät widerrufen",
+    "en": "Revoke trust on this device",
+    "es": "Revocar la confianza en este dispositivo",
+    "fr": "Révoquer la confiance sur cet appareil",
+    "ja": "この端末の信頼を取り消す",
+    "ko": "이 기기의 신뢰 취소",
+    "pt": "Revogar confiança neste dispositivo",
+    "ru": "Отозвать доверие на этом устройстве"
+  },
+  "本机健康证据": {
+    "ar": "بيانات سلامة هذا الجهاز",
+    "de": "Diagnosedaten dieses Geräts",
+    "en": "Device health evidence",
+    "es": "Datos de estado del dispositivo",
+    "fr": "Données de diagnostic de cet appareil",
+    "ja": "この端末の診断データ",
+    "ko": "이 기기의 상태 진단 자료",
+    "pt": "Dados de integridade do dispositivo",
+    "ru": "Данные о состоянии устройства"
+  },
+  "取消置顶": {
+    "ar": "إلغاء التثبيت في الأعلى",
+    "de": "Loslösen",
+    "en": "Unpin",
+    "es": "Desfijar",
+    "fr": "Détacher",
+    "ja": "固定を解除",
+    "ko": "고정 해제",
+    "pt": "Desafixar",
+    "ru": "Открепить"
+  },
+  "置顶任务": {
+    "ar": "تثبيت المهمة في الأعلى",
+    "de": "Aufgabe anheften",
+    "en": "Pin task",
+    "es": "Fijar tarea",
+    "fr": "Épingler la tâche",
+    "ja": "タスクを固定",
+    "ko": "작업 고정",
+    "pt": "Fixar tarefa",
+    "ru": "Закрепить задачу"
+  },
+  "图像生成": {
+    "ar": "توليد الصور",
+    "de": "Bilderzeugung",
+    "en": "Image generation",
+    "es": "Generación de imágenes",
+    "fr": "Génération d’images",
+    "ja": "画像生成",
+    "ko": "이미지 생성",
+    "pt": "Geração de imagens",
+    "ru": "Генерация изображений"
+  },
+  "使用 CLI 自身登录与 Provider 配置，上方工作台 API 不会自动传入。ACP 连接会协商协议；未验证的权限能力会拒绝运行。Agent/完整权限可访问全盘；工作区写入和工具名单未接入时不可选择。": {
+    "en": "Uses the CLI’s own sign-in and provider settings; the Workbench API above is not forwarded. ACP negotiates the protocol and rejects unverified permission capabilities. Agent/Full access can access the entire disk. Workspace-only access and tool lists are unavailable until enforced by the adapter."
+  },
+  "复制工作台管理的数据并保留原目录，重启后生效。外部项目、CLI 工作区和共享库不随此操作移动。环境变量指定位置时需先更改启动配置。": {
+    "en": "Copies Workbench-managed data and keeps the original directory. Changes take effect after restarting the app. External projects, CLI workspaces and shared libraries are not moved. If an environment variable sets the location, change the launch configuration first."
+  },
+  "将工作台管理的数据复制到新位置并在重启后使用？原数据会保留。外部项目、CLI 工作区和共享库不会移动。迁移期间必须没有运行任务，完成后需要重启。": {
+    "en": "Copy Workbench-managed data to the new location and use it after restarting the app? The original data is kept. External projects, CLI workspaces and shared libraries are not moved. All tasks must be idle during migration; restart the app afterwards."
+  },
+  "并行容量已满，任务已进入持久队列，会在空闲时自动运行": {
+    "en": "All worker slots are in use. The task is saved in the persistent queue and will start when a slot is free."
+  }
+}

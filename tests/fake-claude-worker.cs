@@ -7,7 +7,7 @@ internal static class FakeClaudeWorker
 {
     private static int Main(string[] args)
     {
-        if (args != null && Array.Exists(args, value => value == "--version")) { Console.WriteLine("fake-claude 1.0.0"); return 0; }
+        if (args != null && Array.Exists(args, value => value == "--version")) { Console.WriteLine("2.1.304 (fake Claude Code test fixture)"); return 0; }
         if (args != null && args.Length > 0 && (args[0] == "plugin" || args[0] == "mcp")) { Console.WriteLine("fake-claude management command ok"); return 0; }
         Console.InputEncoding = new UTF8Encoding(false);
         Console.OutputEncoding = new UTF8Encoding(false);
@@ -54,22 +54,31 @@ internal static class FakeClaudeWorker
                     }.ToString(Newtonsoft.Json.Formatting.None));
                     continue;
                 }
-                if (text.Contains("tool-runtime-timeout") || text.Contains("tool-runtime-cancel"))
+                if (text.Contains("tool-runtime-timeout") || text.Contains("tool-runtime-cancel") || text.Contains("tool-runtime-long"))
                 {
+                    var toolId = "fixture-tool-" + Guid.NewGuid().ToString("N");
                     output.WriteLine(new JObject
                     {
                         ["type"] = "assistant",
                         ["message"] = new JObject { ["role"] = "assistant", ["content"] = new JArray(new JObject
                         {
-                            ["type"] = "tool_use", ["id"] = "fixture-tool-" + Guid.NewGuid().ToString("N"), ["name"] = "Bash",
+                            ["type"] = "tool_use", ["id"] = toolId, ["name"] = "Bash",
                             ["input"] = new JObject { ["command"] = "fixture", ["api_key"] = "sk-fixture-tool-runtime-secret" }
                         }) }
                     }.ToString(Newtonsoft.Json.Formatting.None));
+                    if (text.Contains("tool-runtime-long"))
+                    {
+                        System.Threading.Thread.Sleep(5000);
+                        output.WriteLine(new JObject { ["type"]="user",["message"]=new JObject { ["role"]="user",["content"]=new JArray(new JObject { ["type"]="tool_result",["tool_use_id"]=toolId,["content"]="long tool complete" }) } }.ToString(Newtonsoft.Json.Formatting.None));
+                        output.WriteLine(new JObject { ["type"]="result",["is_error"]=false,["result"]="long tool survived" }.ToString(Newtonsoft.Json.Formatting.None));
+                        continue;
+                    }
                     System.Threading.Thread.Sleep(10000);
                     continue;
                 }
                 if (text.Contains("中断恢复")) System.Threading.Thread.Sleep(1200);
                 if (text.Contains("run-center-slow")) System.Threading.Thread.Sleep(15000);
+                if (text.Contains("concurrency-burst")) System.Threading.Thread.Sleep(5000);
                 if (text.Contains("fault-recovery"))
                 {
                     var gate = Environment.GetEnvironmentVariable("CLAUDE_GUI_FAULT_GATE_FILE");

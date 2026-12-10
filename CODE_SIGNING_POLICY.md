@@ -4,7 +4,7 @@ Open Agent Workbench uses separate trust mechanisms for its two Windows distribu
 
 ## Portable EXE
 
-The portable `OpenAgentWorkbench.exe` is built on a GitHub-hosted Windows runner from a public immutable commit. The provenance workflow runs the full offline regression and release security audit before it creates:
+The release workflow is intended to build the portable `OpenAgentWorkbench.exe` on a GitHub-hosted Windows runner from a public immutable commit. A completed run must be verified before claiming it created:
 
 - a GitHub artifact attestation;
 - a Sigstore keyless bundle tied to the repository, workflow path, and Git ref;
@@ -18,7 +18,11 @@ The Store package uses the exact identity values assigned by Partner Center. The
 
 ## SignPath status
 
-The project applied to the free SignPath Foundation program in October 2026. SignPath declined the application because the project did not yet show enough public adoption, independent references, sustained engagement, or institutional backing. The existing SignPath candidate workflow remains dormant for a future reapplication and must not be described as an active signing service.
+Application templates and a candidate workflow do not prove an active signing service or an application outcome. No current issuer confirmation is attached to this candidate. Do not describe it as Authenticode-signed until the exact released artifact verifies successfully.
+
+## Automatic updater
+
+Every channel, including Preview, requires Windows Authenticode content verification and an explicitly trusted publisher fingerprint or continuity with the verified installed signer. Hashes, HTTPS, provenance and a nonempty certificate subject alone do not authorize installation. The final helper repeats trust, product and version checks. An unsigned development build cannot use the automatic updater to install unsigned packages. Microsoft Store packages use Store-managed updates.
 
 ## Release controls
 

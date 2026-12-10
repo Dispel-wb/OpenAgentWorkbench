@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -20,7 +20,15 @@ namespace ClaudeCodeWorkbench
     internal sealed partial class ApiServer : IDisposable
     {
         public const int ProtocolVersion = 2;
-        private const int MaxConcurrentWorkers = 4;
+        private int MaxConcurrentWorkers
+        {
+            get
+            {
+                var settings = JsonUtil.Read(AppPaths.SettingsFile, new JObject()) as JObject ?? new JObject();
+                return Math.Max(1, Math.Min(16, (int?)settings["maxConcurrentWorkers"] ?? 4));
+            }
+        }
+        private readonly SemaphoreSlim _chatStartGate = new SemaphoreSlim(1, 1);
         private const int MaxIdleWorkers = 4;
         private static readonly TimeSpan IdleWorkerRetention = TimeSpan.FromMinutes(10);
         private const int MaximumModelListBytes = 8 * 1024 * 1024;
@@ -178,6 +186,7 @@ namespace ClaudeCodeWorkbench
             NativeMetrics.RequestScope metrics = null;
             Exception routeError = null;
             var routePath = "";
+            var storageMutation = false;
             try
             {
                 var path = Uri.UnescapeDataString(context.Request.Url.AbsolutePath);
@@ -194,6 +203,15 @@ namespace ClaudeCodeWorkbench
                     await WriteJsonAsync(context.Response, new JObject { ["error"] = "IPC protocol mismatch", ["expectedProtocol"] = ProtocolVersion }, 426);
                     return;
                 }
+                if (path.StartsWith("/api/", StringComparison.Ordinal) && method != "GET" && method != "HEAD")
+                {
+                    lock (_storageGate)
+                    {
+                        if (_storageFrozen) throw new StorageBusyException("数据目录已变更，请重启工作台后继续修改或运行任务");
+                        _storageActiveMutations++; storageMutation = true;
+                    }
+                }
+                if (await HandleStorageAsync(context, path, method)) return;
                 if (await _permissions.HandleAsync(context, path, method)) return;
                 if (method == "GET" && path == "/") { await ServeIndex(context.Response); return; }
                 if (method == "GET" && path.StartsWith("/static/", StringComparison.Ordinal))
@@ -201,8 +219,10 @@ namespace ClaudeCodeWorkbench
                     await ServeStatic(context.Response, path.Substring(8)); return;
                 }
                 if (path.StartsWith("/adapter/", StringComparison.Ordinal)) { await HandleAdapter(context, path, method); return; }
-                if (method == "GET" && path == "/api/bootstrap") { await Bootstrap(context.Response); return; }
-                if (method == "POST" && path == "/api/settings") { JsonUtil.WriteAtomic(AppPaths.SettingsFile, await ReadBody(context.Request)); await Ok(context.Response); return; }
+                if (method == "GET" && path == "/api/ping") { await Ok(context.Response); return; }
+                if (method == "GET" && path == "/api/persistence/health") { await WriteJsonAsync(context.Response, _eventStore.Health()); return; }
+                if (method == "GET" && path == "/api/bootstrap") { await Bootstrap(context.Response, HttpQuery.Get(context.Request, "startup") == "1"); return; }
+                if (method == "POST" && path == "/api/settings") { SaveNormalizedSettings(JsonUtil.ObjectOrEmpty(await ReadBody(context.Request))); await Ok(context.Response); return; }
                 if (method == "GET" && path == "/api/providers") { await WriteJsonAsync(context.Response, _providers.AllPublic()); return; }
                 if (method == "POST" && path == "/api/providers") { await SaveProvider(context); return; }
                 if (method == "POST" && path == "/api/providers/check-token")
@@ -224,7 +244,9 @@ namespace ClaudeCodeWorkbench
                 if (method == "POST" && path == "/api/providers/discover") { await DiscoverModels(context); return; }
                 if (method == "POST" && path == "/api/providers/probe") { await ProbeProvider(context); return; }
                 if (method == "POST" && path == "/api/providers/validate-model") { await ValidateProviderModel(context); return; }
-                if (method == "POST" && path == "/api/sessions") { JsonUtil.WriteAtomic(AppPaths.SessionsFile, await ReadBody(context.Request)); await Ok(context.Response); return; }
+                if (method == "POST" && path == "/api/sessions") { SessionLifecycle.SaveSessions(await ReadBody(context.Request)); await Ok(context.Response); return; }
+                if (method == "POST" && path == "/api/workbench/workspaces/cleanup") { await CleanupTaskWorkspaces(context); return; }
+                if (method == "POST" && path.StartsWith("/api/sessions/", StringComparison.Ordinal) && path.EndsWith("/restore", StringComparison.Ordinal)) { SessionLifecycle.Restore(SafeId(path.Substring("/api/sessions/".Length, path.Length - "/api/sessions/".Length - "/restore".Length))); await Ok(context.Response); return; }
                 if (method == "DELETE" && path.StartsWith("/api/sessions/", StringComparison.Ordinal) && !path.EndsWith("/messages", StringComparison.Ordinal))
                 {
                     var id = SafeId(path.Substring("/api/sessions/".Length));
@@ -234,11 +256,15 @@ namespace ClaudeCodeWorkbench
                 {
                     var id = SafeId(path.Substring("/api/sessions/".Length, path.Length - "/api/sessions/".Length - "/messages".Length));
                     var file = Path.Combine(AppPaths.Messages, id + ".json");
+                    if (SessionLifecycle.Deleted(id)) { await NotFound(context.Response); return; }
+                    if (method == "GET" && SessionLifecycle.Hidden(id) && HttpQuery.Get(context.Request, "includeArchived") != "true") { await NotFound(context.Response); return; }
                     if (method == "GET") await WriteJsonAsync(context.Response, JsonUtil.Read(file, new JArray()));
-                    else if (method == "POST") { JsonUtil.WriteAtomic(file, await ReadBody(context.Request)); await Ok(context.Response); }
+                    else if (method == "POST") { var messages = await ReadBody(context.Request); lock(SessionLifecycle.Gate) { if(SessionLifecycle.Deleted(id)) throw new InvalidOperationException("会话已删除"); JsonUtil.WriteAtomic(file, messages); } await Ok(context.Response); }
                     else await NotFound(context.Response);
                     return;
                 }
+                if (path.StartsWith("/api/speech/", StringComparison.Ordinal)) { await SpeechApi(context, path); return; }
+                if (path == "/api/agents/collaboration") { await CollaborationApi(context); return; }
                 if (method == "POST" && path == "/api/chat/context-preview") { await PreviewContext(context); return; }
                 if (method == "POST" && path == "/api/chat/start") { await StartChat(context); return; }
                 if (method == "GET" && path == "/api/chat/runs") { await WriteJsonAsync(context.Response, RunCenter()); return; }
@@ -266,6 +292,12 @@ namespace ClaudeCodeWorkbench
                     await WriteJsonAsync(context.Response, new JObject { ["cancelled"] = cancelled }); return;
                 }
                 if (method == "POST" && path.StartsWith("/api/task-queue/prioritize/", StringComparison.Ordinal)) { await PrioritizeTaskQueue(context, path.Substring("/api/task-queue/prioritize/".Length)); return; }
+                if (method == "GET" && path == "/api/image/gallery")
+                {
+                    await WriteJsonAsync(context.Response, ListGallery(HttpQuery.Get(context.Request, "sessionId"), HttpQuery.Get(context.Request, "runId"))); return;
+                }
+                if (path.StartsWith("/api/image/gallery/", StringComparison.Ordinal))
+                { await HandleGalleryItem(context, method, path.Substring("/api/image/gallery/".Length)); return; }
                 if (method == "POST" && path == "/api/image/start") { await StartImage(context); return; }
                 if (method == "GET" && path.StartsWith("/api/image/poll/", StringComparison.Ordinal)) { await PollImage(context.Response, path.Substring("/api/image/poll/".Length)); return; }
                 if (method == "POST" && path.StartsWith("/api/image/stop/", StringComparison.Ordinal)) { await StopImage(context.Response, path.Substring("/api/image/stop/".Length)); return; }
@@ -296,6 +328,7 @@ namespace ClaudeCodeWorkbench
             }
             finally
             {
+                if (storageMutation) { lock (_storageGate) _storageActiveMutations--; }
                 NativeMetrics.EndRequest(metrics, context.Response.StatusCode, routeError);
                 try { context.Response.OutputStream.Close(); } catch { }
             }
@@ -323,6 +356,7 @@ namespace ClaudeCodeWorkbench
 
         private static int RequestErrorStatus(Exception error, string path)
         {
+            if (error is StorageBusyException) return 409;
             if (error is RequestBodyTooLargeException) return 413;
             if (error is RequestBodyTimeoutException) return 408;
             if (error is FileNotFoundException || error is DirectoryNotFoundException) return 404;
@@ -342,14 +376,28 @@ namespace ClaudeCodeWorkbench
             return 500;
         }
 
-        private async Task Bootstrap(HttpListenerResponse response)
+        private async Task Bootstrap(HttpListenerResponse response, bool startup)
         {
             var fallback = new JObject
             {
                 ["providerId"] = "deepseek-default", ["model"] = "deepseek-v4-pro[1m]", ["effort"] = "max", ["permissionMode"] = "agent", ["maxTurns"] = 100, ["workerHarness"] = "auto"
             };
-            var sessions = JsonUtil.Read(AppPaths.SessionsFile, new JArray()) as JArray ?? new JArray();
+            JArray sessions;
+            lock (SessionLifecycle.Gate)
+            {
+                var deleted = SessionLifecycle.SuppressedIds(true);
+                sessions = new JArray(SessionLifecycle.Sessions().OfType<JObject>().Where(s => !SessionLifecycle.Aliases(s).Overlaps(deleted)));
+            }
+            foreach (var session in sessions.OfType<JObject>())
+            {
+                session.Remove("initialPlaceholder");
+                if ((bool?)session["started"] == true || (bool?)session["transcript"] == true || (bool?)session["archived"] == true || !string.IsNullOrWhiteSpace((string)session["publishedAt"])) continue;
+                var id = (string)session["id"] ?? "";
+                var nativeExists = ClaudeSessionExists((string)session["workspace"] ?? AppPaths.Workspace, (string)session["claudeSessionId"] ?? id);
+                if (SessionLifecycle.IsUnsentPlaceholder(session, nativeExists, _jobs.Values.Any(job => job.SessionId == id))) session["initialPlaceholder"] = true;
+            }
             var settings = JsonUtil.Read(AppPaths.SettingsFile, fallback) as JObject ?? (JObject)fallback.DeepClone();
+            settings = NormalizeSettings(settings);
             if (!EditionInfo.IsOpenSource)
             {
                 settings["workspace"] = AppPaths.Workspace;
@@ -364,7 +412,13 @@ namespace ClaudeCodeWorkbench
                 ["providers"] = _providers.AllPublic(), ["sessions"] = sessions,
                 ["settings"] = settings, ["workspace"] = AppPaths.Workspace,
                 ["version"] = Program.AppContractVersion, ["edition"] = new JObject { ["id"] = EditionInfo.Id, ["productName"] = EditionInfo.ProductName, ["openSource"] = EditionInfo.IsOpenSource }, ["backend"] = "C#/.NET native host", ["presentation"] = ShellPresentation.Snapshot(), ["workspaceLayout"] = WorkspaceLayout.Snapshot(), ["trayMode"] = true, ["maxConcurrentWorkers"] = MaxConcurrentWorkers,
-                ["persistence"] = _eventStore.Health(), ["providerHealth"] = _eventStore.ListProviderHealth(),
+                ["persistence"] = startup ? _eventStore.StartupHealth() : _eventStore.Health(), ["providerHealth"] = _eventStore.ListProviderHealth(),
+                ["workerCapacity"] = new JObject
+                {
+                    ["limit"] = MaxConcurrentWorkers,
+                    ["active"] = _jobs.Values.Count(value => value.Kind == "chat" && value.IsActive),
+                    ["minimum"] = 1, ["maximum"] = 16, ["overflow"] = "persistent_queue"
+                },
                 ["activeJobs"] = RunCenter()
             });
         }
@@ -422,6 +476,7 @@ namespace ClaudeCodeWorkbench
                 ["id"] = job.Id,
                 ["kind"] = job.Kind,
                 ["sessionId"] = job.SessionId,
+                ["coreSessionId"] = (string)request["sessionId"] ?? "",
                 ["workspace"] = job.Workspace,
                 ["providerId"] = (string)request["providerId"] ?? (string)request["provider"]?["id"] ?? "",
                 ["model"] = job.Model ?? (string)request["model"] ?? "",
@@ -492,14 +547,15 @@ namespace ClaudeCodeWorkbench
 
         private JObject ResolveTextProvider(JObject payload, out string model)
         {
-            if (AgentWorkerSdk.SelectedHarness(payload) == "codex")
+            var harness = AgentWorkerSdk.SelectedHarness(payload);
+            if (harness == "codex" || AcpWorkerCatalog.Contains(harness))
             {
                 var settings = JsonUtil.Read(AppPaths.SettingsFile, new JObject()) as JObject ?? new JObject();
                 model = ((string)payload["workerModel"] ?? (string)settings["workerModel"] ?? "").Trim();
-                if (model.Length == 0) model = "codex-default";
+                if (model.Length == 0) model = harness + "-default";
                 // Codex owns authentication and model configuration; never borrow an unrelated API key.
-                return new JObject { ["id"] = "codex-runtime", ["name"] = "Codex", ["text"] = new JObject
-                    { ["enabled"] = true, ["protocol"] = "codex", ["models"] = new JArray(model) } };
+                return new JObject { ["id"] = harness + "-runtime", ["name"] = harness, ["text"] = new JObject
+                    { ["enabled"] = true, ["protocol"] = harness == "codex" ? "codex" : "native-cli", ["models"] = new JArray(model) } };
             }
             model = ((string)payload["model"] ?? "").Trim();
             return _providers.Get((string)payload["providerId"] ?? "");
@@ -613,12 +669,26 @@ namespace ClaudeCodeWorkbench
                         }
                         request["resume"] = core == "claude" && ClaudeSessionExists(job.Workspace, (string)request["sessionId"] ?? job.SessionId);
                         var provider = request["provider"] as JObject;
-                        if (provider != null && string.Equals((string)provider["protocol"], "openai", StringComparison.OrdinalIgnoreCase))
+                        if (provider != null && (string.Equals((string)provider["protocol"], "openai", StringComparison.OrdinalIgnoreCase) || DeepSeekReasoningRelay.Applies(provider)))
                             provider["baseUrl"] = BaseUrl.TrimEnd('/') + "/adapter/" + (string)provider["id"] + "/" + id;
                         ConfigurePermissionBroker(request, runDir, id);
                         JsonUtil.WriteAtomic(job.RequestPath, request);
                         JsonUtil.WriteAtomic(job.StatusPath, new JObject { ["state"] = "running", ["message"] = "Host 重启后正在恢复 Native Worker", ["recoveredAt"] = ProviderStore.NowIso() });
-                        job.Worker = NativeWorkerHandle.Start(request, job.OutputPath, job.ErrorPath, job.StatusPath, job.PidPath, job.InputPath, _eventStore, id, job.SessionId);
+                        try
+                        {
+                            job.Worker = NativeWorkerHandle.Start(request, job.OutputPath, job.ErrorPath, job.StatusPath, job.PidPath, job.InputPath, _eventStore, id, job.SessionId,
+                                startPaused: job.Runtime.State == JobStates.Paused);
+                        }
+                        catch (Exception error)
+                        {
+                            var message = "Host 重启后无法恢复 Worker：" + SecretRedactor.Redact(error.Message);
+                            var failure = new JObject { ["state"] = JobStates.Failed, ["message"] = message, ["finishedAt"] = ProviderStore.NowIso() };
+                            JsonUtil.WriteAtomic(job.StatusPath, failure);
+                            job.Runtime.ReconcileTerminal(JobStates.Failed, message, new JObject { ["reconciledByHost"] = true });
+                            _eventStore.UpdateRunState(id, JobStates.Failed, 0, failure.ToString(Formatting.None));
+                            CrashLog.Handled("RestoreJob", error);
+                            continue;
+                        }
                         job.Process = job.Worker.Process;
                         state = JobStates.Running;
                     }
@@ -739,7 +809,12 @@ namespace ClaudeCodeWorkbench
                 if (Guid.TryParse(candidate, out _)) transcriptIds.Add(candidate);
             }
 
+            var deletedImages = 0;
+            if ((bool?)payload["deleteImages"] == true)
+                foreach (var item in GalleryItems(id).OfType<JObject>())
+                    if (DeleteGalleryImage((string)item["id"])) deletedImages++;
             var deletedTranscripts = 0;
+            transcriptIds.UnionWith(SessionLifecycle.Delete(id, payload).Where(candidate => Guid.TryParse(candidate, out _)));
             foreach (var transcriptId in transcriptIds)
             {
                 deletedTranscripts += DeleteClaudeSessionCopies(transcriptId);
@@ -749,7 +824,7 @@ namespace ClaudeCodeWorkbench
             if (File.Exists(file)) File.Delete(file);
             await WriteJsonAsync(context.Response, new JObject
             {
-                ["deleted"] = true, ["transcriptsDeleted"] = deletedTranscripts
+                ["deleted"] = true, ["transcriptsDeleted"] = deletedTranscripts, ["imagesDeleted"] = deletedImages
             });
         }
 
@@ -1130,6 +1205,7 @@ namespace ClaudeCodeWorkbench
             payload["providerId"] = (string)parentRequest["provider"]?["id"] ?? "";
             payload["model"] = (string)parentRequest["model"] ?? "";
             payload["effort"] = (string)parentRequest["effort"] ?? "high";
+            payload["modelRequestTimeoutSeconds"] = (int?)parentRequest["modelRequestTimeoutSeconds"] ?? 180;
             payload["workerHarness"] = (string)parentRequest["workerHarness"] ?? "auto";
             payload["workerModel"] = (string)parentRequest["workerModel"] ?? "";
             payload["maxTurns"] = Math.Max(10, Math.Min(500, (int?)parentRequest["maxTurns"] ?? 100));
@@ -1140,7 +1216,16 @@ namespace ClaudeCodeWorkbench
             payload["attachments"] = new JArray();
             payload["toolRuntimePolicy"] = parentRequest["toolRuntimePolicy"]?.DeepClone() ?? ToolRuntimePolicy.DefaultManifest();
             payload["retryOf"] = ((string)payload["retryOf"] ?? "").Trim();
-            payload["resume"] = false;
+            var continuationId = ((string)payload["childContinuationOf"] ?? "").Trim();
+            if (continuationId.Length > 0)
+            {
+                var previous = _eventStore.ListChildAgents(parentRunId).OfType<JObject>().FirstOrDefault(c => (string)c["childRunId"] == SafeId(continuationId));
+                if (previous == null || (string)previous["taskId"] != (string)payload["sessionId"]) throw new InvalidOperationException("Child continuation identity does not match its parent.");
+                var oldRequest = JsonUtil.Read(Path.Combine(AppPaths.Runs, SafeId(continuationId), "request.json"), new JObject()) as JObject ?? new JObject();
+                payload["claudeSessionId"] = oldRequest["claudeSessionId"];
+                payload["resume"] = true;
+            }
+            else payload["resume"] = false;
             if (string.IsNullOrWhiteSpace((string)payload["sessionId"])) payload["sessionId"] = Guid.NewGuid().ToString();
             if (string.IsNullOrWhiteSpace((string)payload["claudeSessionId"])) payload["claudeSessionId"] = Guid.NewGuid().ToString();
             if (string.IsNullOrWhiteSpace((string)payload["requestId"])) payload["requestId"] = "child:" + Guid.NewGuid().ToString("N");
@@ -1243,6 +1328,13 @@ namespace ClaudeCodeWorkbench
 
         private async Task StartChat(HttpListenerContext context)
         {
+            await _chatStartGate.WaitAsync();
+            try { await StartChatCore(context); }
+            finally { _chatStartGate.Release(); }
+        }
+
+        private async Task StartChatCore(HttpListenerContext context)
+        {
             if (IsUpdateMaintenance)
             {
                 await WriteJsonAsync(context.Response, new JObject { ["error"] = "工作台正在安装更新，暂不接受新任务", ["code"] = "update_maintenance" }, 503); return;
@@ -1313,6 +1405,10 @@ namespace ClaudeCodeWorkbench
             }
             var claudeSessionId = ((string)payload["claudeSessionId"] ?? sessionId).Trim();
             if (claudeSessionId.Length == 0) claudeSessionId = sessionId;
+            if (SessionLifecycle.Hidden(sessionId) || SessionLifecycle.Hidden(claudeSessionId))
+            {
+                await WriteJsonAsync(context.Response, new JObject { ["error"] = "会话已归档或删除，请从归档界面明确恢复后再运行", ["code"] = "session_not_active" }, 409); return;
+            }
             string workspace;
             try { workspace = Path.GetFullPath(((string)payload["workspace"] ?? AppPaths.Workspace).Trim()); }
             catch { workspace = AppPaths.Workspace; }
@@ -1348,8 +1444,14 @@ namespace ClaudeCodeWorkbench
             }
             if (_jobs.Values.Count(value => value.IsActive && value.Kind == "chat") >= MaxConcurrentWorkers)
             {
-                context.Response.Headers["Retry-After"] = "2";
-                await WriteJsonAsync(context.Response, new JObject { ["error"] = "并行 Agent 已达到上限，任务可进入持久队列等待", ["code"] = "worker_capacity", ["maxConcurrentWorkers"] = MaxConcurrentWorkers }, 429); return;
+                if (context.Request.Headers["X-Workbench-Queue-Dispatch"] == "1")
+                {
+                    await WriteJsonAsync(context.Response, new JObject { ["code"] = "worker_capacity", ["maxConcurrentWorkers"] = MaxConcurrentWorkers }, 429); return;
+                }
+                payload["sessionId"] = sessionId;
+                var queued = _eventStore.Enqueue(sessionId, (string)payload["prompt"] ?? "", "queued", payload);
+                TouchActivity();
+                await WriteJsonAsync(context.Response, new JObject { ["queued"] = true, ["item"] = queued, ["code"] = "worker_capacity_queued", ["maxConcurrentWorkers"] = MaxConcurrentWorkers }, 202); return;
             }
 
             var sourceWorkspace = workspace;
@@ -1413,20 +1515,21 @@ namespace ClaudeCodeWorkbench
             foreach (var stale in idleSessionWorkers.Where(value => value != reusableJob)) RetireIdleWorker(stale);
             if (reusableJob != null)
             {
+                SkillCatalog.BindIndex(prepared, Path.Combine(reusableJob.RunDir, "skill-index.json"));
                 _eventStore.RecordContext(reusableJob.Id, sessionId, "context-budget", "发送前 Context 预算决策", "", (JObject)prepared.Budget.DeepClone());
                 _eventStore.RecordContext(reusableJob.Id, sessionId, "user", "用户要求", (string)payload["prompt"] ?? "", new JObject());
                 _eventStore.RecordContext(reusableJob.Id, sessionId, "provider-route", "Provider 与模型路由", "", new JObject
                 {
                     ["providerId"] = provider["id"], ["model"] = model, ["protocol"] = provider["text"]?["protocol"], ["countedInPrompt"] = false
                 });
-                if (prepared.SkillHint.Length > 0) _eventStore.RecordContext(reusableJob.Id, sessionId, "skill-adapter", "按需命中的 Skill", prepared.SkillHint, new JObject { ["boundedBodyIncluded"] = true });
+                if (prepared.SkillHint.Length > 0) _eventStore.RecordContext(reusableJob.Id, sessionId, "skill-adapter", "Skill 目录与按需读取规则", prepared.SkillHint, new JObject { ["boundedBodyIncluded"] = false, ["selection"] = "model-read" });
                 RecordWorkspaceMemoryContext(reusableJob.Id, sessionId, prepared);
                 foreach (var attachment in attachments)
                 {
                     _eventStore.RecordContext(reusableJob.Id, sessionId, "attachment-reference", Path.GetFileName(attachment), attachment, new JObject { ["path"] = attachment, ["contentEmbedded"] = false });
                     _eventStore.RecordArtifact(sessionId, reusableJob.Id, "attachment", attachment, GuessMimeType(attachment), new JObject { ["source"] = "path-reference" });
                 }
-                var reusedOffset = AppendChatInput(reusableJob, prepared.Prompt);
+                var reusedOffset = AppendChatInput(reusableJob, prepared.Prompt, (string)payload["displayPrompt"] ?? (string)payload["prompt"]);
                 await WriteJsonAsync(context.Response, new JObject { ["jobId"] = reusableJob.Id, ["reused"] = true, ["inputOffset"] = reusedOffset, ["eventCursor"] = reusableJob.TurnStartSeq, ["jobState"] = reusableJob.Runtime.Snapshot, ["contextBudget"] = prepared.Budget });
                 return;
             }
@@ -1455,8 +1558,9 @@ namespace ClaudeCodeWorkbench
 
                 var textConfig = provider["text"] as JObject ?? new JObject();
                 var baseUrl = (string)textConfig["baseUrl"] ?? "";
-                if ((string)textConfig["protocol"] == "openai") baseUrl = BaseUrl.TrimEnd('/') + "/adapter/" + (string)provider["id"] + "/" + id;
-                JsonUtil.WriteAtomic(Path.Combine(runDir, "skill-index.json"), skillCatalog);
+                if ((string)textConfig["protocol"] == "openai" || DeepSeekReasoningRelay.Applies(provider) && AgentWorkerSdk.SelectedHarness(payload) == "claude") baseUrl = BaseUrl.TrimEnd('/') + "/adapter/" + (string)provider["id"] + "/" + id;
+                SkillCatalog.BindIndex(prepared, Path.Combine(runDir, "skill-index.json"));
+                prompt = prepared.Prompt;
                 var trustedInstructionText = prepared.SystemInstructionText;
                 var trustedInstructionPath = Path.Combine(runDir, "trusted-project-instructions.md");
                 if (trustedInstructionText.Length > 0) File.WriteAllText(trustedInstructionPath, trustedInstructionText, new UTF8Encoding(false));
@@ -1468,13 +1572,15 @@ namespace ClaudeCodeWorkbench
                 _eventStore.UpsertRun(id, sessionId, requestId, model, workspace, JobStates.Starting, 0);
                 request = new JObject
                 {
-                ["workspace"] = workspace, ["sourceWorkspace"] = sourceWorkspace, ["prompt"] = prompt,
+                ["workspace"] = workspace, ["sourceWorkspace"] = sourceWorkspace, ["prompt"] = prompt, ["userPrompt"] = (string)payload["displayPrompt"] ?? (string)payload["prompt"] ?? "",
                 ["guiSessionId"] = sessionId,
                 ["sessionId"] = claudeSessionId,
-                ["resume"] = (string)payload["workerHarness"] == "claude" && ((bool?)payload["resume"] ?? false) && EnsureClaudeSessionForWorker(sourceWorkspace, workspace, claudeSessionId),
+                ["resume"] = (string)payload["workerHarness"] == "claude"
+                    ? EnsureClaudeSessionForWorker(sourceWorkspace, workspace, claudeSessionId) || ((bool?)payload["resume"] ?? false)
+                    : ((bool?)payload["resume"] ?? false),
                 ["workerHarness"] = (string)payload["workerHarness"] ?? (string)(JsonUtil.Read(AppPaths.SettingsFile, new JObject()) as JObject)?["workerHarness"] ?? "auto",
                 ["workerModel"] = (string)payload["workerModel"] ?? (string)(JsonUtil.Read(AppPaths.SettingsFile, new JObject()) as JObject)?["workerModel"] ?? "",
-                ["model"] = model, ["effort"] = (string)payload["effort"] ?? "high", ["permissionMode"] = permissionMode,
+                ["model"] = model, ["effort"] = (string)payload["effort"] ?? "high", ["modelRequestTimeoutSeconds"] = Math.Max(30, Math.Min(600, (int?)payload["modelRequestTimeoutSeconds"] ?? 180)), ["permissionMode"] = permissionMode,
                 ["maxTurns"] = Math.Max(10, Math.Min(500, (int?)payload["maxTurns"] ?? 100)),
                 ["attachments"] = new JArray(attachments), ["addDirs"] = new JArray(addDirs),
                 ["skillIndexPath"] = Path.Combine(runDir, "skill-index.json"), ["matchedSkills"] = skillCatalog["matched"] == null ? new JArray() : skillCatalog["matched"].DeepClone(),
@@ -1525,7 +1631,7 @@ namespace ClaudeCodeWorkbench
                 ["countedInPrompt"] = true
             });
             var routingHint = prepared.SkillHint;
-            if (routingHint.Length > 0) _eventStore.RecordContext(id, sessionId, "skill-adapter", "按需命中的 Skill", routingHint, new JObject { ["boundedBodyIncluded"] = true });
+            if (routingHint.Length > 0) _eventStore.RecordContext(id, sessionId, "skill-adapter", "Skill 目录与按需读取规则", routingHint, new JObject { ["boundedBodyIncluded"] = false, ["selection"] = "model-read" });
             RecordWorkspaceMemoryContext(id, sessionId, prepared);
             foreach (var attachment in attachments)
             {
@@ -1592,7 +1698,7 @@ namespace ClaudeCodeWorkbench
             else _eventStore.RecordContext(id, sessionId, "core-isolation", "命令行核心自身权限边界", "", request["coreIsolation"] as JObject ?? new JObject());
             JsonUtil.WriteAtomic(job.RequestPath, request);
                 File.WriteAllText(job.InputPath, "", new UTF8Encoding(false));
-                inputOffset = AppendChatInput(job, prompt);
+                inputOffset = AppendChatInput(job, prompt, (string)payload["displayPrompt"] ?? (string)payload["prompt"]);
             }
             catch (Exception error)
             {
@@ -1888,16 +1994,23 @@ namespace ClaudeCodeWorkbench
                     var payload = token["payload"] as JObject ?? new JObject();
                     payload["requestId"] = (string)token["requestId"];
                     payload["prompt"] = (string)token["text"];
-                    payload["sessionId"] = taskId; payload["resume"] = true;
+                    payload["sessionId"] = taskId;
+                    if (payload["resume"] == null) payload["resume"] = true;
                     try
                     {
                         using (var request = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "api/chat/start"))
                         {
                             request.Headers.Add("X-Desktop-Secret", _secret); request.Headers.Add("X-Workbench-Protocol", ProtocolVersion.ToString());
+                            request.Headers.Add("X-Workbench-Queue-Dispatch", "1");
                             request.Content = new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
                             using (var response = await Http.SendAsync(request))
                             {
                                 var text = await response.Content.ReadAsStringAsync(); var result = JObject.Parse(text);
+                                if ((string)result["code"] == "worker_capacity")
+                                {
+                                    changed |= _eventStore.TransitionQueue(queueId, "starting", "queued");
+                                    continue;
+                                }
                                 if (!response.IsSuccessStatusCode) throw new InvalidOperationException((string)result["error"] ?? "队列任务启动失败");
                                 changed |= _eventStore.TransitionQueueAny(queueId, "running", (string)result["jobId"] ?? "", (long?)result["inputOffset"] ?? 0L);
                             }
@@ -1973,8 +2086,11 @@ namespace ClaudeCodeWorkbench
             try
             {
                 var status = JsonUtil.Read(job.StatusPath, new JObject()) as JObject ?? new JObject();
+                var finished = status["finishedAt"];
+                if (finished != null && finished.Type == JTokenType.Date) return finished.ToObject<DateTimeOffset>();
                 DateTimeOffset parsed;
-                if (DateTimeOffset.TryParse((string)status["finishedAt"], out parsed)) return parsed;
+                if (DateTimeOffset.TryParse((string)finished, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out parsed)) return parsed;
             }
             catch { }
             return job.StartedAtUtc == default(DateTimeOffset) ? DateTimeOffset.UtcNow : job.StartedAtUtc;
@@ -1982,14 +2098,18 @@ namespace ClaudeCodeWorkbench
 
         private void RetireIdleWorker(Job job)
         {
-            if (job == null || job.IsActive) return;
-            try
+            if (job == null) return;
+            lock (job.StateGate)
             {
-                if (job.Worker != null) job.Worker.Retire(job.State);
-                else KillVerifiedJobProcess(job);
+                if (job.IsActive) return;
+                try
+                {
+                    if (job.Worker != null) job.Worker.Retire(job.State);
+                    else KillVerifiedJobProcess(job);
+                }
+                catch (Exception error) { CrashLog.Handled("IdleWorkerRetire:" + job.Id, error); }
+                ReleaseJobResources(job);
             }
-            catch (Exception error) { CrashLog.Handled("IdleWorkerRetire:" + job.Id, error); }
-            ReleaseJobResources(job);
         }
 
         private void ReleaseJobResources(Job job)
@@ -2036,7 +2156,7 @@ namespace ClaudeCodeWorkbench
                 ["piEntry"] = AgentWorkerSdk.SelectedHarness(payload) == "pi" ? AgentWorkerSdk.FindPiEntry() : "",
                 ["dshNode"] = AgentWorkerSdk.SelectedHarness(payload) == "dsh" ? AgentWorkerSdk.FindNodeExecutable() : "",
                 ["workerModel"] = (string)payload["workerModel"] ?? "",
-                ["effort"] = (string)payload["effort"] ?? "high",
+                ["effort"] = (string)payload["effort"] ?? "high", ["modelRequestTimeoutSeconds"] = Math.Max(30, Math.Min(600, (int?)payload["modelRequestTimeoutSeconds"] ?? 180)),
                 ["permissionMode"] = permissionMode ?? "readonly",
                 ["maxTurns"] = Math.Max(10, Math.Min(500, (int?)payload["maxTurns"] ?? 100)),
                 ["provider"] = new JObject
@@ -2070,16 +2190,18 @@ namespace ClaudeCodeWorkbench
             }
         }
 
-        private long AppendChatInput(Job job, string text)
+        private long AppendChatInput(Job job, string text, string originalPrompt = null, bool internalInput = false)
         {
             lock (job.StateGate)
             {
                 job.TurnStartSeq = job.EventCount();
                 var input = new JObject { ["type"] = "user", ["message"] = new JObject { ["role"] = "user", ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = text ?? "" }) } };
-                File.AppendAllText(job.InputPath, input.ToString(Formatting.None) + Environment.NewLine, new UTF8Encoding(false));
                 JsonUtil.WriteAtomic(job.StatusPath, new JObject { ["state"] = "running", ["message"] = "Claude Code 正在处理输入", ["startedAt"] = ProviderStore.NowIso() });
                 job.IsActive = true; job.Busy = true; job.State = "running";
                 job.Runtime.BeginTurn(job.TurnStartSeq, "Claude Code 正在处理输入");
+                var origin = new JObject { ["submitted"] = text, ["text"] = originalPrompt ?? text, ["internal"] = internalInput };
+                TranscriptInputProvenance.Record(Path.Combine(Path.GetDirectoryName(job.InputPath), "input-provenance.jsonl"), origin);
+                File.AppendAllText(job.InputPath, input.ToString(Formatting.None) + Environment.NewLine, new UTF8Encoding(false));
             }
             NotifyState();
             return new FileInfo(job.InputPath).Length;
@@ -2100,14 +2222,20 @@ namespace ClaudeCodeWorkbench
                     }
                     catch (Exception error) { CrashLog.Handled("JobReconcile:" + job.Id, error); }
                 }
-                var idle = _jobs.Values.Where(value => value.Kind == "chat" && !value.IsActive && value.Persistent && JobProcessAlive(value))
-                    .OrderByDescending(TerminalAt).ToArray();
-                for (var index = 0; index < idle.Length; index++)
+                // Startup may be reusing an idle worker. Do not retire its process between selection and input append.
+                if (!_chatStartGate.Wait(0)) return;
+                try
                 {
-                    var terminalAt = TerminalAt(idle[index]);
-                    if (index >= MaxIdleWorkers || DateTimeOffset.UtcNow - terminalAt.ToUniversalTime() >= IdleWorkerRetention)
-                        RetireIdleWorker(idle[index]);
+                    var idle = _jobs.Values.Where(value => value.Kind == "chat" && !value.IsActive && value.Persistent && JobProcessAlive(value))
+                        .OrderByDescending(TerminalAt).ToArray();
+                    for (var index = 0; index < idle.Length; index++)
+                    {
+                        var terminalAt = TerminalAt(idle[index]);
+                        if (index >= MaxIdleWorkers || DateTimeOffset.UtcNow - terminalAt.ToUniversalTime() >= IdleWorkerRetention)
+                            RetireIdleWorker(idle[index]);
+                    }
                 }
+                finally { _chatStartGate.Release(); }
             }
             catch (Exception error) { CrashLog.Handled("JobReconcileLoop", error); }
             finally { Interlocked.Exchange(ref _jobChecking, 0); }
@@ -2121,6 +2249,8 @@ namespace ClaudeCodeWorkbench
             var durationMs = job.ElapsedMilliseconds();
             lock (job.StateGate)
             {
+                var currentStatus = JsonUtil.Read(job.StatusPath, null) as JObject;
+                if (currentStatus != null && !string.Equals((string)currentStatus["state"], state, StringComparison.OrdinalIgnoreCase)) return false;
                 if (!job.IsActive)
                 {
                     // The background reconciler may have won after PollChat read status.json.
@@ -2138,7 +2268,7 @@ namespace ClaudeCodeWorkbench
                     var inputState = JsonUtil.Read(job.InputStatePath, new JObject()) as JObject ?? new JObject();
                     var sentOffset = (long?)inputState["sentOffset"] ?? 0L;
                     var completedOffset = (long?)inputState["completedOffset"] ?? 0L;
-                    if (sentOffset > completedOffset) return false;
+                    if (sentOffset > completedOffset || File.Exists(job.InputPath) && new FileInfo(job.InputPath).Length > completedOffset) return false;
                 }
                 if (state == JobStates.Failed)
                 {
@@ -2161,6 +2291,9 @@ namespace ClaudeCodeWorkbench
                 else if (state == JobStates.Completed) RecordProviderTerminal(job, status, true, "");
                 else error = (string)status["message"] ?? "任务已取消";
 
+                // Complete cleanup before another start can reuse this run id for its next turn.
+                OpenAiAdapter.CancelRun(job.Id);
+                DeepSeekReasoningRelay.CancelRun(job.Id);
                 job.State = state; job.IsActive = false; job.Busy = false;
                 job.Runtime.Transition(state, (string)status["message"] ?? error,
                     new JObject { ["eventSeq"] = job.EventCount(), ["exitCode"] = status["exitCode"], ["reconciledByHost"] = true });
@@ -2168,7 +2301,6 @@ namespace ClaudeCodeWorkbench
                 finalized = true;
             }
             if (!finalized) return false;
-            OpenAiAdapter.CancelRun(job.Id);
             NativeMetrics.RecordRunEnd(job.Id, state, durationMs);
             NotifyState();
             if (!JobProcessAlive(job)) ReleaseJobResources(job);
@@ -2220,7 +2352,7 @@ namespace ClaudeCodeWorkbench
             }
             long after; if (!long.TryParse(HttpQuery.Get(context.Request, "after"), out after)) after = 0;
             long nextSeq;
-            var events = job.ReadEvents(after, 240, out nextSeq);
+            var events = job.ReadEvents(after, 1000, out nextSeq);
             var lines = new JArray(events.OfType<JObject>().Select(value => value["payload"]));
             var status = JsonUtil.Read(job.StatusPath, new JObject { ["state"] = "running" }) as JObject
                 ?? new JObject { ["state"] = "running" };
@@ -2268,7 +2400,7 @@ namespace ClaudeCodeWorkbench
                 responseStatus["message"] = "正在整理剩余流式输出";
             }
             job.State = terminalState;
-            await WriteJsonAsync(response, new JObject { ["events"] = events, ["lines"] = lines, ["nextSeq"] = nextSeq, ["status"] = responseStatus, ["jobState"] = job.Runtime.Snapshot, ["error"] = error });
+            await WriteJsonAsync(response, new JObject { ["events"] = events, ["lines"] = lines, ["nextSeq"] = nextSeq, ["hasMore"] = nextSeq < job.EventCount(), ["activity"] = JsonUtil.Read(Path.Combine(Path.GetDirectoryName(job.StatusPath), "worker-heartbeat.json"), new JObject()), ["status"] = responseStatus, ["jobState"] = job.Runtime.Snapshot, ["error"] = error });
         }
 
         private void RecordProviderTerminal(Job job, JObject status, bool success, string error)
@@ -2277,11 +2409,27 @@ namespace ClaudeCodeWorkbench
             try
             {
                 var request = JsonUtil.Read(job.RequestPath, new JObject()) as JObject ?? new JObject();
+                if (AcpWorkerCatalog.Contains((string)request["workerHarness"]))
+                {
+                    status["providerHealthSkipped"] = "native_cli_account";
+                    JsonUtil.WriteAtomic(job.StatusPath, status);
+                    return;
+                }
                 var providerId = (string)request["provider"]?["id"] ?? "";
                 var model = (string)request["model"] ?? job.Model ?? "";
                 if (providerId.Length == 0 || model.Length == 0) return;
                 var classification = success ? new JObject { ["kind"] = "none", ["label"] = "成功", ["retryable"] = false, ["cooldownSeconds"] = 0 } : ClassifyProviderFailure(error);
-                if ((string)classification["kind"] == "local_runtime")
+                if (new[] { "rate_limit", "upstream" }.Contains((string)classification["kind"]))
+                {
+                    var adapterFailure = status["adapterError"] as JObject;
+                    var retryAfter = (int?)adapterFailure?["retryAfterSeconds"];
+                    if (retryAfter.HasValue)
+                    {
+                        classification["cooldownSeconds"] = Math.Max(1, Math.Min(86400, retryAfter.Value));
+                        if ((string)classification["kind"] == "upstream") classification["kind"] = "upstream_retry";
+                    }
+                }
+                if (new[] { "local_runtime", "cancelled", "unknown", "context_limit" }.Contains((string)classification["kind"]))
                 {
                     status["providerHealthSkipped"] = "local_runtime";
                     status["failureClassification"] = classification;
@@ -2309,26 +2457,28 @@ namespace ClaudeCodeWorkbench
         {
             var text = (value ?? "").ToLowerInvariant();
             string kind; string label; bool retryable; int cooldown;
-            if (IsLocalWorkerFailure(text))
+            if (ContainsAny(text, "cancelled", "canceled", "用户取消", "用户停止"))
+            { kind = "cancelled"; label = "任务已取消"; retryable = false; cooldown = 0; }
+            else if (IsLocalWorkerFailure(text))
             { kind = "local_runtime"; label = "本地核心或权限通道错误"; retryable = false; cooldown = 0; }
             else if (ContainsAny(text, "401", "403", "unauthorized", "forbidden", "invalid api key", "authentication", "鉴权", "令牌无效"))
-            { kind = "authentication"; label = "鉴权失败"; retryable = false; cooldown = 900; }
+            { kind = "authentication"; label = "鉴权失败"; retryable = false; cooldown = 0; }
             else if (ContainsAny(text, "429", "rate limit", "too many requests", "限流", "频率限制"))
             { kind = "rate_limit"; label = "请求限流"; retryable = true; cooldown = 60; }
             else if (ContainsAny(text, "insufficient_quota", "quota", "billing", "balance", "余额", "额度不足"))
-            { kind = "quota"; label = "额度或余额不足"; retryable = false; cooldown = 300; }
+            { kind = "quota"; label = "额度或余额不足"; retryable = false; cooldown = 0; }
             else if (ContainsAny(text, "context length", "context window", "maximum context", "too many tokens", "上下文", "token 过多"))
             { kind = "context_limit"; label = "Context 超限"; retryable = false; cooldown = 0; }
             else if (ContainsAny(text, "model not found", "unknown model", "unsupported model", "does not exist", "模型不存在", "模型不可用") ||
                 text.IndexOf("model", StringComparison.OrdinalIgnoreCase) >= 0 && text.IndexOf("not available", StringComparison.OrdinalIgnoreCase) >= 0)
-            { kind = "model_unavailable"; label = "模型不可用"; retryable = false; cooldown = 300; }
+            { kind = "model_unavailable"; label = "模型不可用"; retryable = false; cooldown = 0; }
             else if (ContainsAny(text, "timeout", "timed out", "deadline", "超时"))
-            { kind = "timeout"; label = "上游超时"; retryable = true; cooldown = 30; }
+            { kind = "timeout"; label = "上游超时"; retryable = true; cooldown = 0; }
             else if (ContainsAny(text, "connection", "dns", "socket", "network", "econn", "连接", "网络"))
-            { kind = "network"; label = "网络连接失败"; retryable = true; cooldown = 30; }
+            { kind = "network"; label = "网络连接失败"; retryable = true; cooldown = 0; }
             else if (ContainsAny(text, "500", "502", "503", "504", "upstream", "service unavailable", "上游"))
-            { kind = "upstream"; label = "上游服务异常"; retryable = true; cooldown = 45; }
-            else { kind = "unknown"; label = "未分类失败"; retryable = true; cooldown = 20; }
+            { kind = "upstream"; label = "上游服务异常"; retryable = true; cooldown = 0; }
+            else { kind = "unknown"; label = "未分类失败"; retryable = true; cooldown = 0; }
             return new JObject { ["kind"] = kind, ["label"] = label, ["retryable"] = retryable, ["cooldownSeconds"] = cooldown };
         }
 
@@ -2340,7 +2490,8 @@ namespace ClaudeCodeWorkbench
         private static bool IsLocalWorkerFailure(string error)
         {
             return ContainsAny(error ?? "", "MCP tool mcp__gui_permissions__approval_prompt", "Invalid MCP configuration",
-                "GUI permission broker is unavailable", "Claude Code executable not found", "未找到 Codex CLI", "未找到 DSHarness");
+                "GUI permission broker is unavailable", "Claude Code executable not found", "未找到 Codex CLI", "未找到 DSHarness",
+                "Tool runtime timeout", "native worker exited unexpectedly", "worker start", "权限通道", "core executable", "spawn enoent");
         }
 
         private JObject BuildProviderFallbackDecision(Job job, string failure)
@@ -2349,6 +2500,7 @@ namespace ClaudeCodeWorkbench
             try
             {
                 var request = JsonUtil.Read(job.RequestPath, new JObject()) as JObject ?? new JObject();
+                if (AcpWorkerCatalog.Contains((string)request["workerHarness"])) return null;
                 var currentProviderId = (string)request["provider"]?["id"] ?? "";
                 var currentProtocol = (string)request["provider"]?["protocol"] ?? "";
                 var prompt = (string)request["prompt"] ?? "";
@@ -2517,7 +2669,7 @@ namespace ClaudeCodeWorkbench
             catch (Exception error)
             {
                 CrashLog.Handled("TranscriptMirror", error);
-                return false;
+                throw new IOException("无法准备已有 Claude 会话；已停止启动以避免重复创建同一会话。", error);
             }
         }
 
@@ -2567,7 +2719,7 @@ namespace ClaudeCodeWorkbench
             if (!Guid.TryParse(sessionId, out parsedSessionId)) throw new ArgumentException("Claude session ID 无效", "sessionId");
             var fullWorkspace = Path.GetFullPath(workspace ?? "");
             var projectKey = new string(fullWorkspace.Select(character =>
-                char.IsLetterOrDigit(character) || character == '-' || character == '_' ? character : '-').ToArray());
+                (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') ? character : '-').ToArray());
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 ".claude", "projects", projectKey, parsedSessionId.ToString() + ".jsonl");
         }
@@ -2736,7 +2888,8 @@ namespace ClaudeCodeWorkbench
             var configuredModels = provider["image"]?["models"] as JArray ?? new JArray();
             if (model.Length == 0 || configuredModels.Count > 0 && !configuredModels.Values<string>().Any(value => string.Equals(value, model, StringComparison.Ordinal)))
             { await WriteJsonAsync(context.Response, new JObject { ["error"] = "请选择当前 API 已保存的生图模型" }, 400); return; }
-            var prompt = ((string)payload["prompt"] ?? "").Trim();
+            var originalPrompt = (string)payload["prompt"] ?? "";
+            var prompt = originalPrompt.Trim();
             if (prompt.Length == 0) { await WriteJsonAsync(context.Response, new JObject { ["error"] = "图片描述不能为空" }, 400); return; }
             var id = Guid.NewGuid().ToString();
             var job = Job.Image(id);
@@ -2747,11 +2900,11 @@ namespace ClaudeCodeWorkbench
             _eventStore.UpsertTask(job.SessionId, job.Workspace, Limit((string)payload["prompt"] ?? "生成图片", 80), JobStates.Running, false, "{}");
             _eventStore.UpsertRun(id, job.SessionId, "image:" + id, (string)payload["model"] ?? "", job.Workspace, JobStates.Running, 0);
             NotifyState();
-            var imageTask = Task.Run(() => RunImageAsync(job, provider, model, prompt, (string)payload["size"] ?? "1024x1024"));
+            var imageTask = Task.Run(() => RunImageAsync(job, provider, model, originalPrompt, prompt, (string)payload["size"] ?? "1024x1024"));
             await WriteJsonAsync(context.Response, new JObject { ["jobId"] = id });
         }
 
-        private async Task RunImageAsync(Job job, JObject provider, string model, string prompt, string size)
+        private async Task RunImageAsync(Job job, JObject provider, string model, string originalPrompt, string prompt, string size)
         {
             var providerToken = "";
             try
@@ -2789,31 +2942,47 @@ namespace ClaudeCodeWorkbench
                     }
                 }
                 if (body == null) throw new InvalidOperationException("没有可用的生图 API 鉴权方式");
-                var item = body["data"]?[0] as JObject ?? new JObject();
-                byte[] imageBytes;
-                var base64 = (string)item["b64_json"];
-                if (!string.IsNullOrWhiteSpace(base64))
+                var prepared = new List<Tuple<byte[], string, JObject>>();
+                var rows = body["data"] as JArray ?? new JArray();
+                if (rows.Count > 32) throw new InvalidDataException("单次生图结果超过 32 张");
+                long totalBytes = 0;
+                foreach (var item in rows.OfType<JObject>())
                 {
-                    try { imageBytes = Convert.FromBase64String(base64); }
-                    catch { throw new InvalidDataException("生图接口返回的 b64_json 不是有效 Base64"); }
-                    if (imageBytes.Length > MaximumDownloadedImageBytes) throw new InvalidDataException("生成图片超过 24 MB 安全上限");
+                    var bytes = await DecodeGeneratedImage(item, cancellation);
+                    totalBytes += bytes.Length;
+                    if (totalBytes > MaximumImageResponseBytes) throw new InvalidDataException("单次生图结果超过读取上限");
+                    prepared.Add(Tuple.Create(bytes, ImageExtension(bytes), item));
                 }
-                else if (!string.IsNullOrWhiteSpace((string)item["url"])) imageBytes = await DownloadImageAsync((string)item["url"], cancellation);
-                else throw new InvalidOperationException("图像接口没有返回 b64_json 或 url");
-                cancellation.ThrowIfCancellationRequested();
-                if (!job.IsActive || job.State == JobStates.Cancelled) return;
-                var extension = ImageExtension(imageBytes);
-                if (extension.Length == 0) throw new InvalidDataException("生图接口返回的数据不是受支持的 PNG、JPEG、WebP 或 GIF 图片");
-                Directory.CreateDirectory(AppPaths.Images);
-                var output = Path.Combine(AppPaths.Images, "生成图片-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + job.Id.Substring(0, 8) + extension);
-                File.WriteAllBytes(output, imageBytes);
-                job.OutputImage = output;
-                job.Usage = body["usage"];
-                var mime = ImageMimeType(extension);
-                _eventStore.RecordArtifact(job.SessionId, job.Id, "generated-image", output, mime, new JObject { ["model"] = model, ["size"] = size, ["providerId"] = provider["id"] });
-                _eventStore.UpdateRunState(job.Id, JobStates.Completed, 0, new JObject { ["outputPath"] = output }.ToString(Formatting.None));
-                job.State = JobStates.Completed;
-                job.IsActive = false;
+                if (prepared.Count == 0) throw new InvalidDataException("图像接口没有返回图片");
+                lock (job.StateGate)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (!job.IsActive || job.State == JobStates.Cancelled) return;
+                    Directory.CreateDirectory(AppPaths.Images);
+                    var now = DateTimeOffset.Now;
+                    var index = 0;
+                    foreach (var image in prepared)
+                    {
+                        index++;
+                        var name = "生成图片-" + now.ToString("yyyyMMdd-HHmmss") + "-" + job.Id.Replace("-", "") + "-" + index + image.Item2;
+                        var output = GalleryPath(name);
+                        var metadata = new JObject
+                        {
+                            ["sessionId"] = job.SessionId, ["runId"] = job.Id, ["prompt"] = originalPrompt, ["submittedPrompt"] = prompt,
+                            ["revisedPrompt"] = image.Item3["revised_prompt"], ["providerId"] = provider["id"], ["providerName"] = provider["name"],
+                            ["model"] = (string)image.Item3["model"] ?? (string)body["model"] ?? model,
+                            ["requestedModel"] = model, ["modelVersion"] = image.Item3["model_version"] ?? body["model_version"],
+                            ["size"] = size, ["createdAt"] = now.ToString("o"), ["favorite"] = false
+                        };
+                        ArchiveGalleryImage(image.Item1, output, metadata);
+                        if (index == 1) job.OutputImage = output;
+                        _eventStore.RecordArtifact(job.SessionId, job.Id, "generated-image", output, ImageMimeType(image.Item2), metadata);
+                    }
+                    job.Usage = body["usage"];
+                    _eventStore.UpdateRunState(job.Id, JobStates.Completed, 0, new JObject { ["outputPath"] = job.OutputImage }.ToString(Formatting.None));
+                    job.State = JobStates.Completed;
+                    job.IsActive = false;
+                }
                 NotifyState();
             }
             catch (OperationCanceledException)
@@ -2822,6 +2991,22 @@ namespace ClaudeCodeWorkbench
                 FailImage(job, "生图请求超时（" + Math.Ceiling(ImageRequestTimeout.TotalSeconds) + " 秒），连接已取消");
             }
             catch (Exception error) { FailImage(job, SafeProviderDetail(error.Message, providerToken)); }
+        }
+
+        private async Task<byte[]> DecodeGeneratedImage(JObject item, CancellationToken cancellation)
+        {
+            byte[] bytes;
+            var base64 = (string)item["b64_json"];
+            if (!string.IsNullOrWhiteSpace(base64))
+            {
+                try { bytes = Convert.FromBase64String(base64); }
+                catch (FormatException) { throw new InvalidDataException("生图接口返回的 b64_json 不是有效 Base64"); }
+                if (bytes.Length > MaximumDownloadedImageBytes) throw new InvalidDataException("生成图片超过 24 MB 安全上限");
+            }
+            else if (!string.IsNullOrWhiteSpace((string)item["url"])) bytes = await DownloadImageAsync((string)item["url"], cancellation);
+            else throw new InvalidDataException("图像接口没有返回 b64_json 或 url");
+            if (ImageExtension(bytes).Length == 0) throw new InvalidDataException("生图接口返回的数据不是受支持的 PNG、JPEG、WebP 或 GIF 图片");
+            return bytes;
         }
 
         private async Task<byte[]> DownloadImageAsync(string value, CancellationToken cancellation)
@@ -2894,16 +3079,22 @@ namespace ClaudeCodeWorkbench
         private async Task StopImage(HttpListenerResponse response, string id)
         {
             Job job;
-            if (!_jobs.TryGetValue(id, out job) || job.Kind != "image" || !job.IsActive)
-            { await WriteJsonAsync(response, new JObject { ["stopped"] = false }); return; }
-            StopJob(job); NotifyState();
-            await WriteJsonAsync(response, new JObject { ["stopped"] = true, ["jobId"] = id });
+            var stopped = false;
+            if (_jobs.TryGetValue(id, out job) && job.Kind == "image")
+            {
+                lock (job.StateGate)
+                {
+                    if (job.IsActive) { StopJob(job); stopped = true; }
+                }
+            }
+            if (stopped) NotifyState();
+            await WriteJsonAsync(response, new JObject { ["stopped"] = stopped, ["jobId"] = id });
         }
 
         private async Task PollImage(HttpListenerResponse response, string id)
         {
             Job job;
-            if (!_jobs.TryGetValue(id, out job)) { await WriteJsonAsync(response, new JObject { ["error"] = "任务不存在" }, 404); return; }
+            if (!_jobs.TryGetValue(id, out job) || job.Kind != "image") { await WriteJsonAsync(response, new JObject { ["error"] = "任务不存在" }, 404); return; }
             await WriteJsonAsync(response, new JObject
             {
                 ["id"] = job.Id, ["state"] = job.State, ["error"] = job.Error, ["outputPath"] = job.OutputImage, ["usage"] = job.Usage
@@ -2950,7 +3141,7 @@ namespace ClaudeCodeWorkbench
             var id = rest.Substring(0, slash);
             var tail = rest.Substring(slash);
             var provider = _providers.Get(id);
-            if (provider == null || (string)provider["text"]?["protocol"] != "openai") { await WriteJsonAsync(context.Response, new JObject { ["error"] = "Forbidden" }, 403); return; }
+            if (provider == null || (string)provider["text"]?["protocol"] != "openai" && !DeepSeekReasoningRelay.Applies(provider)) { await WriteJsonAsync(context.Response, new JObject { ["error"] = "Forbidden" }, 403); return; }
             var token = _providers.Token(id);
             var supplied = context.Request.Headers["x-api-key"] ?? RemoveBearer(context.Request.Headers["Authorization"]);
             if (!ConstantEquals(token, supplied)) { await WriteJsonAsync(context.Response, new JObject { ["error"] = "Forbidden" }, 403); return; }
@@ -2970,7 +3161,14 @@ namespace ClaudeCodeWorkbench
             if (tail == "/v1/messages/count_tokens") await WriteJsonAsync(context.Response, OpenAiAdapter.CountTokens(payload));
             else if (tail == "/v1/messages")
             {
-                var failure = await OpenAiAdapter.HandleAsync(context, provider, token, payload, runId);
+                JObject failure;
+                if (DeepSeekReasoningRelay.Applies(provider))
+                {
+                    var stored = JsonUtil.Read(Path.Combine(AppPaths.Runs, SafeId(runId), "request.json"), new JObject()) as JObject ?? new JObject();
+                    if ((string)stored["provider"]?["id"] != id) { await WriteJsonAsync(context.Response, new JObject { ["error"] = "Invalid run route" }, 403); return; }
+                    failure = await DeepSeekReasoningRelay.Forward(context, provider, token, payload, runId, stored);
+                }
+                else failure = await OpenAiAdapter.HandleAsync(context, provider, token, payload, runId);
                 if (failure != null && runId.Length > 0) FailAdapterRun(runId, failure);
             }
             else await NotFound(context.Response);
@@ -3010,6 +3208,7 @@ namespace ClaudeCodeWorkbench
             }
             if (!finalized) return;
             OpenAiAdapter.CancelRun(job.Id);
+                DeepSeekReasoningRelay.CancelRun(job.Id);
             NativeMetrics.RecordRunEnd(job.Id, JobStates.Failed, job.ElapsedMilliseconds());
             NotifyState();
             ReleaseJobResources(job);
@@ -3283,7 +3482,9 @@ namespace ClaudeCodeWorkbench
                 skin = new string(skin.Where(ch => char.IsLetterOrDigit(ch) || ch == '-' || ch == '_').Take(80).ToArray());
                 if (skin.Length == 0) skin = EditionInfo.IsOpenSource ? "open" : "fusion";
                 var edition = EditionInfo.IsOpenSource ? "opensource" : "local";
-                html = html.Replace("<html lang=\"zh-CN\">", "<html lang=\"zh-CN\" data-theme=\"" + theme + "\" data-theme-mode=\"" + themeMode + "\" data-skin=\"" + skin + "\" data-edition=\"" + edition + "\">");
+                var language = ((string)settings["language"] ?? "zh-CN").Trim();
+                if (!new[] { "ar", "de", "en", "es", "fr", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW" }.Contains(language)) language = "zh-CN";
+                html = html.Replace("<html lang=\"zh-CN\">", "<html lang=\"" + language + "\" dir=\"" + (language == "ar" ? "rtl" : "ltr") + "\" data-theme=\"" + theme + "\" data-theme-mode=\"" + themeMode + "\" data-skin=\"" + skin + "\" data-edition=\"" + edition + "\">");
                 await WriteBytesAsync(response, Encoding.UTF8.GetBytes(html), "text/html; charset=utf-8");
             }
         }
@@ -3382,6 +3583,7 @@ namespace ClaudeCodeWorkbench
                 case ".webp": return "image/webp";
                 case ".gif": return "image/gif";
                 case ".bmp": return "image/bmp";
+                case ".svg": return "image/svg+xml; charset=utf-8";
                 case ".html":
                 case ".htm": return "text/html; charset=utf-8";
                 case ".txt":
@@ -3474,6 +3676,7 @@ namespace ClaudeCodeWorkbench
             var processId = job.Process == null ? 0 : job.Process.Id;
             try { if (job.Cancellation != null) job.Cancellation.Cancel(); } catch { }
             OpenAiAdapter.CancelRun(job.Id);
+                DeepSeekReasoningRelay.CancelRun(job.Id);
             if (job.Store != null && !string.IsNullOrWhiteSpace(job.Id))
             {
                 try { job.Store.TransitionActiveToolCalls(job.Id, "cancelled", "任务已由用户停止"); } catch { }

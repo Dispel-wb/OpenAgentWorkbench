@@ -34,7 +34,7 @@ global.crypto = { randomUUID() { return '00000000-0000-4000-8000-000000000000'; 
 global.HTMLElement=class {};
 
 const root = path.resolve(__dirname, '..');
-const moduleSources = ['ui-store.js', 'provider-catalog.js','document-ui.js','workflow-ui.js'].map(name => fs.readFileSync(path.join(root, 'static', 'modules', name), 'utf8'));
+const moduleSources = ['ui-store.js', 'provider-catalog.js','document-ui.js','workflow-ui.js','collaboration-voice.js','responsive-layout.js'].map(name => fs.readFileSync(path.join(root, 'static', 'modules', name), 'utf8'));
 const appSource = [...moduleSources, fs.readFileSync(path.join(root, 'static', 'app.js'), 'utf8')].join('\n');
 const indexSource = fs.readFileSync(path.join(root, 'static', 'index.html'), 'utf8');
 const styleSource = fs.readFileSync(path.join(root, 'static', 'styles.css'), 'utf8');
@@ -65,6 +65,7 @@ if (!appSource.includes('async showQueuedSubmission(item,live=false)') ||
 
 const app = { ...Object.assign({},...definition.mixins.map(m=>m.data()),...definition.mixins.map(m=>m.methods)),...definition.data(), ...definition.methods,$refs:{} };
 const codexOnly = {settings:{workerHarness:'codex',model:''},providers:[],agentRuntime:{selected:'codex'},selectedProvider:null};
+codexOnly.selectedWorkerHarness = definition.computed.selectedWorkerHarness.call(codexOnly);
 codexOnly.workerUsesOwnModel = definition.computed.workerUsesOwnModel.call(codexOnly);
 if (!definition.computed.textRouteReady.call(codexOnly)) throw new Error('Codex-only fresh install must not require an imported Provider.');
 for (const harness of ['claude','codex','dsh']) {
@@ -120,34 +121,34 @@ if(activityMessage.workflow.some(item=>item.open)||app.activityChanges(activityM
   throw new Error('Completed activity levels do not collapse or preserve authoritative change totals');
 }
 const toggleFlow={open:false};app.toggleWorkflow(toggleFlow);if(toggleFlow.open!==true){throw new Error('Workflow details must open on demand');}app.toggleWorkflow(toggleFlow);if(toggleFlow.open!==false){throw new Error('Workflow details must fold back on demand');}
-const processMessage={streaming:false,processOpen:false,workflow:[{kind:'narrative',open:false},{kind:'command',open:true},{kind:'edit',open:false}]};
+const processMessage={streaming:false,processOpen:false,workflow:[{kind:'reasoning',open:false},{kind:'command',open:true},{kind:'edit',open:false}]};
 if(app.workflowProcessOpen(processMessage)!==false)throw new Error('Completed process must start folded');
 app.toggleWorkflowProcess(processMessage);if(!app.workflowProcessOpen(processMessage)||processMessage.workflow[1].open!==true)throw new Error('Whole-process disclosure must not overwrite nested tool disclosure state');
 app.toggleWorkflowProcess(processMessage);if(app.workflowProcessOpen(processMessage)!==false||processMessage.workflow[1].open!==true)throw new Error('Whole process must fold back independently from nested rows');
 if(app.workflowProcessMeta(processMessage)!=='1 段思考 · 1 条命令 · 1 次修改')throw new Error('Process summary must expose thought, command and edit counts');
-for(const [skin,mode,title] of [['claude','claude','Claude 执行过程'],['codex','codex','Codex 工作过程'],['fusion','compatible','Agent 执行过程']]){app.settings.skin=skin;if(app.workflowProcessMode()!==mode||app.workflowProcessTitle(processMessage)!==title)throw new Error(`${skin} process presentation is not distinct`);}
+for(const [core,mode,title] of [['claude','claude','Claude 执行过程'],['codex','codex','Codex 工作过程'],['dsh','compatible','Agent 执行过程']]){app.settings.workerHarness=core;if(app.workflowProcessMode()!==mode||app.workflowProcessTitle(processMessage)!==title)throw new Error(`${core} process presentation is not distinct`);}
 const toggleEvidence={runEvidence:{open:false}};app.toggleRunEvidence(toggleEvidence);if(toggleEvidence.runEvidence.open!==true){throw new Error('Run evidence must open on demand');}app.toggleRunEvidence(toggleEvidence);if(toggleEvidence.runEvidence.open!==false){throw new Error('Run evidence must fold back on demand');}
 if(!html.includes('class="process-summary"')||!html.includes('@click="toggleWorkflowProcess(message)"')||!html.includes('v-show="workflowProcessOpen(message)"')||!html.includes('class="workflow-summary"')||!html.includes('@click="toggleWorkflow(flow)"')||!html.includes('v-show="flow.open===true"')||!html.includes('class="run-evidence-summary"')||!html.includes('@click="toggleRunEvidence(message)"')||!html.includes('v-show="message.runEvidence.open===true"'))throw new Error('Whole-process, nested output and evidence controls must use independent Vue state');
-const merged=app.normalizeTranscriptMessages([{role:'assistant',text:'第一段',workflow:[{id:'a',title:'思考过程',kind:'progress',detail:'第一段'},{id:'cmd-a',title:'Bash',rawName:'Bash',detail:'{"command":"echo a"}'}],usage:{input:1,output:2,total:3}},{role:'assistant',text:'第二段',workflow:[{id:'b',title:'思考过程',kind:'progress',detail:'第二段'}],usage:{input:4,output:5,total:9}},{role:'user',text:'下一问'}]);
+const merged=app.normalizeTranscriptMessages([{role:'assistant',turnId:'fixture-turn',text:'第一段',workflow:[{id:'cmd-a',title:'Bash',rawName:'Bash',detail:'{"command":"echo a"}'}],usage:{input:1,output:2,total:3}},{role:'assistant',turnId:'fixture-turn',terminalAnswer:true,text:'第二段',workflow:[],usage:{input:4,output:5,total:9}},{role:'user',text:'下一问'}]);
 if(merged.length!==2||merged[0].text!=='第二段'||merged[0].workflow.length!==2||merged[0].workflow[0].kind!=='narrative'||merged[0].workflow[1].kind!=='command'||merged[0].usage.total!==9)throw new Error('Consecutive assistant turns must render an inline timeline before the final answer');
 const grouped=app.normalizeWorkflowItems([{kind:'command',title:'Bash',rawName:'Bash',detail:'a'},{kind:'command',title:'Bash',rawName:'Bash',detail:'b'}]);if(grouped.length!==2)throw new Error('Separate tool runs must remain separately expandable');
 const localCardPunctuation=app.renderMarkdown('打开 D:\\work\\Claude\\tetris.html。');if(/local-document-link[\s\S]*?<\/button>(?:<br>)*[。．.]/.test(localCardPunctuation))throw new Error('Local file cards must not leave orphan punctuation blocks');
 const localCardLinePunctuation=app.renderMarkdown('打开方式：双击 `tetris.html`，或执行 `start`\nD:\\work\\Claude\\tetris.html\n。');if(/<\/button>(?:<br>|&nbsp;|\s)*[。．.]/.test(localCardLinePunctuation))throw new Error('Local file cards must remove orphan punctuation on a following line');
 const localCardBlankLinePunctuation=app.renderMarkdown('D:\\work\\Claude\\tetris.html\r\n\r\n\u200b。\r\n');if(/<\/button>(?:<br>|&nbsp;|\s|\u200b)*[。．.]/.test(localCardBlankLinePunctuation))throw new Error('Local file cards must remove punctuation separated by blank or zero-width lines');
 const localCardCommandSentence=app.renderMarkdown('**文件**：`D:\\work\\Claude\\tetris.html`\n\n打开方式：双击 `tetris.html`，或命令行执行 `start D:\\work\\Claude\\tetris.html`。');
-if((localCardCommandSentence.match(/local-document-link/g)||[]).length!==1||!localCardCommandSentence.includes('<code class="inline-code">start D:\\work\\Claude\\tetris.html</code>。'))throw new Error('Absolute paths inside a larger inline command must stay inline instead of becoming a detached file card');
-if(!html.includes('workflow-narrative')||!html.includes('tool-output-card')||!html.includes('final-answer-label')||!css.includes('.tool-output-card')||!css.includes('.workflow-narrative')||!css.includes('[data-skin="claude"] .process-block')||!css.includes('[data-skin="codex"] .process-block')||!css.includes('.process-block>.activity-stack'))throw new Error('Mode-aware two-level process timeline and unified final answer are missing');
+if((localCardCommandSentence.match(/local-document-link/g)||[]).length!==2||!localCardCommandSentence.includes('<code class="inline-code">start D:\\work\\Claude\\tetris.html</code>。'))throw new Error('Absolute paths inside a larger inline command must stay inline instead of becoming a detached file card');
+if(!html.includes('workflow-narrative')||!html.includes('tool-output-card')||!html.includes('final-answer-label')||!css.includes('.tool-output-card')||!css.includes('.workflow-narrative')||!css.includes('.process-block .workflow')||!css.replace(/\s+/g,'').includes('.process-block>.activity-stack'))throw new Error('Mode-aware two-level process timeline and unified final answer are missing');
 if(!html.includes('openSessionMenu(session,$event)')||!html.includes("runSessionMenuAction('pin')")||!html.includes("runSessionMenuAction('rename')")||!html.includes("runSessionMenuAction('schedule')")||!html.includes("runSessionMenuAction('archive')"))throw new Error('Task context menu must expose pin, rename, schedule and archive actions');
 if(!appSource.includes("this.view='chat';this.inspector.open=false;this.pluginDetail=null;this.scheduleEditor.open=false")||
    !appSource.includes('draftOnly:true')||
    !appSource.includes('this.sessions.filter(session=>!session.draftOnly)')||
-   !appSource.includes('if(session.draftOnly){delete session.draftOnly;session.publishedAt='))throw new Error('New task must navigate immediately, preserve a single draft, stay out of the task list, and publish only on first submission');
+   !appSource.includes('if(session.draftOnly||session.initialPlaceholder){delete session.draftOnly;delete session.initialPlaceholder;session.publishedAt='))throw new Error('New task must navigate immediately, preserve a single draft, stay out of the task list, and publish only on first submission');
 if(!css.includes('#app:not(.boot-ready){visibility:hidden}')||!appSource.includes('if(builtinSkin)this.revealBootFrame()')||
    !appSource.includes("revealBootFrame(){if(this.bootReady)return;this.bootReady=true;document.getElementById('app')?.classList.add('boot-ready');document.documentElement.dataset.bootReady='true'"))throw new Error('The saved appearance must load before the first web UI frame while slow startup work continues afterward');
 if(!appSource.includes('/api/workbench/tasks/workspace')||!appSource.includes('workspaceRoot')||!appSource.includes('ensureTaskWorkspace(session,text)'))throw new Error('Per-task managed workspace creation is missing');
 if(!app.localFileMarkup('D:\\work\\Claude\\preview.png').includes('/api/files/preview?path='))throw new Error('Image file cards must render real previews');
 const commandFlow={kind:'command',detail:'请求参数\n{"command":"echo hello","description":"fixture"}\n\n执行输出\nhello'};if(app.workflowCommand(commandFlow)!=='echo hello'||!app.workflowPanelText(commandFlow).startsWith('$ echo hello'))throw new Error('Command cards must parse JSON input and render a modern shell command');
-const longNarrative={kind:'narrative',detail:'x'.repeat(1200),expanded:false};if(app.workflowNarrativeText(longNarrative).length>=1200)throw new Error('Long narrative sections must start compact');app.toggleWorkflowNarrative(longNarrative);if(app.workflowNarrativeText(longNarrative).length!==1200)throw new Error('Long narrative sections must be independently reversible');
+const longNarrative={kind:'narrative',detail:'x'.repeat(1200),expanded:false};if(app.workflowReasoningPreview(longNarrative).length>=1200)throw new Error('Long narrative sections must start compact');app.toggleWorkflowNarrative(longNarrative);if(!longNarrative.expanded||app.workflowNarrativeText(longNarrative).length!==1200)throw new Error('Long narrative sections must be independently reversible');
 app.streamMessage={text:'先检查事件，再修改文件。',workflow:[]};app.streamTextBuffer='';app.streamFlushHandle=0;
 app.captureProgressStep();
 if(app.streamMessage.text!==''||app.streamMessage.workflow.length!==1||app.streamMessage.workflow[0].kind!=='narrative'||app.streamMessage.workflow[0].detail!=='先检查事件，再修改文件。'){
@@ -257,12 +258,12 @@ if (!apiServer.includes('session_has_background_work') || !appSource.includes('�
 }
 const nativeHost = fs.readFileSync(path.join(root, 'native', 'NativeHost.cs'), 'utf8');
 const nativeProgram = fs.readFileSync(path.join(root, 'native', 'Program.cs'), 'utf8');
-if(!nativeProgram.includes('ProbeHostConnection(connection)')||!nativeProgram.includes('connection.Url + "api/bootstrap"')||nativeHost.includes('正在启动工作台')||
-   !nativeHost.includes('LoadStartupSnapshot()')||!nativeHost.includes('ui-startup-snapshot.png')||
-   !nativeHost.includes('CapturePreviewAsync')||!nativeHost.includes('WaitForInterfaceReadyAsync(next)')||
+if(!nativeProgram.includes('ProbeHostConnection(connection)')||!nativeProgram.includes('connection.Url + "api/ping"')||nativeHost.includes('正在启动工作台')||
+   !nativeHost.includes('ShowColdStartFrame()')||!nativeHost.includes('ui-startup-snapshot.png')||
+   nativeHost.includes('CapturePreviewAsync')||!nativeHost.includes('WaitForInterfaceReadyAsync(next)')||
    !nativeHost.includes("document.documentElement.dataset.interfaceReady === 'true'")||
-   !appSource.includes("dataset.interfaceReady='true'")||!nativeHost.includes('HideStartupSnapshot()'))throw new Error('Native startup must keep a real previous-frame screenshot above hidden Host/Vue startup and swap only after full hydration');
-if(nativeHost.includes('CrashLog.Info("FormClosing reason=" + e.CloseReason + " allowExit=" + _allowExit);\n            if (_server == null) return;')||!nativeHost.includes('e.Cancel = true;')||!nativeProgram.includes('ShowWindow(handle, SW_SHOW)')||
+   !appSource.includes("dataset.interfaceReady='true'")||!nativeHost.includes('HideColdStartFrame()'))throw new Error('Native startup must use the private-data-free frame until interface hydration');
+if(nativeHost.includes('CrashLog.Info("FormClosing reason=" + e.CloseReason + " allowExit=" + _allowExit);\n            if (_server == null) return;')||!nativeHost.includes('e.Cancel = true;')||!nativeProgram.includes('ShowWindow(handle, SW_RESTORE)')||
    !nativeHost.includes('TerminateDetachedUi();'))throw new Error('Closing to tray must preserve the UI/WebView process, while full exit and updates must terminate the detached UI');
 if (!nativeHost.includes('ShowForegroundDialog(CommonDialog dialog)') || !nativeHost.includes('TopMost = true') ||
     nativeHost.includes('dialog.ShowDialog(this) == DialogResult.OK')) {
@@ -435,8 +436,3 @@ console.log(JSON.stringify({
   hostOnlyLoginStartup: true,
   hostActivityLongPoll: true
 }, null, 2));
-
-
-
-
-

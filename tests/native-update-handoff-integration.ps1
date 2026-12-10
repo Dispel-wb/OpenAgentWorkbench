@@ -42,11 +42,8 @@ function Stop-Exact([string]$Path) {
 
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
 $root = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('claude-update-handoff-' + [guid]::NewGuid().ToString('N'))))
-$rollbackRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('claude-update-rollback-' + [guid]::NewGuid().ToString('N'))))
-if (-not ($root.TrimEnd('\') + '\').StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -or
-    -not ($rollbackRoot.TrimEnd('\') + '\').StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe update test root' }
+if (-not ([IO.Path]::GetFullPath($root).StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase))) { throw 'Unsafe update test root' }
 [IO.Directory]::CreateDirectory($root) | Out-Null
-[IO.Directory]::CreateDirectory($rollbackRoot) | Out-Null
 
 $testDependencies = & (Join-Path $PSScriptRoot 'resolve-test-build-dependencies.ps1')
 $csc = $testDependencies.Compiler
@@ -59,7 +56,6 @@ Copy-Item -LiteralPath $json -Destination (Join-Path $root 'Newtonsoft.Json.dll'
 $targetRoot = Join-Path $root 'install'
 $exeName = [IO.Path]::GetFileName($Executable)
 $stableExeName = if ($exeName -like 'OpenAgentWorkbench*') { 'OpenAgentWorkbench.exe' } else { 'ClaudeCodeWorkbench.exe' }
-$previousName = [IO.Path]::GetFileNameWithoutExtension($Executable) + '.previous.exe'
 $target = Join-Path $targetRoot $exeName
 $data = Join-Path $root '.claude-gui-v2'
 $stageRoot = Join-Path $data 'updates\6-4-5-test'
@@ -128,55 +124,19 @@ try {
     Remove-Job -Job $terminalCommandJob -Force; $terminalCommandJob = $null
 
     $oldPid = [int]$connection.Runtime.pid
-    $accepted = Api $connection '/api/workbench/update/apply' 'POST' @{path=$staged;sha256=$hash;version='6.4.5-test'}
-    if (-not [bool]$accepted.accepted) { throw 'Update handoff was not accepted' }
-    $connection = Connect-Host $runtimePath $oldPid
-    $result = Wait-Until {
-        $path = Join-Path $data 'update-result.json'
-        if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json }
-    } { param($value) $null -ne $value -and $value.state -eq 'installed' } 35 'installed update result'
-    if (-not (Test-Path -LiteralPath (Join-Path $targetRoot $previousName))) { throw 'Previous EXE was not retained' }
-    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $hash) { throw 'Updated target hash mismatch' }
-    $handoffPid = [int]$connection.Runtime.pid
+    $missingReceipt = Api-Status $connection '/api/workbench/update/apply' 'POST' @{path=$staged;sha256=$hash;version='6.4.5-test'}
+    if ([int]$missingReceipt.StatusCode -ne 400 -or $missingReceipt.Content -notmatch '更新收据') { throw 'Missing update receipt was not rejected' }
+    $product = if ($stableExeName -eq 'OpenAgentWorkbench.exe') {'OpenAgentWorkbench.Native'} else {'ClaudeCodeWorkbench.Native'}
+    @{product=$product;target=$target;sha256=$hash;version='6.4.5'} | ConvertTo-Json | Set-Content -LiteralPath ($staged + '.receipt.json') -Encoding utf8
+    $unsigned = Api-Status $connection '/api/workbench/update/apply' 'POST' @{path=$staged;sha256=$hash;version='6.4.5-test'}
+    if ([int]$unsigned.StatusCode -ne 400 -or $unsigned.Content -notmatch '签名|证书|Authenticode') { throw 'Unsigned update was not rejected after a valid receipt' }
+    $after = Connect-Host $runtimePath
+    if ([int]$after.Runtime.pid -ne $oldPid -or (Get-FileHash -LiteralPath $target).Hash -ne $hash) { throw 'Rejected update modified the installed fixture' }
+    [pscustomobject]@{UpdateTrust='PASS';ControlledPath=$true;HashRechecked=$true;ActiveRunBlocked=$true;ActiveTerminalBlocked=$true;ActiveTerminalCommandBlocked=$true;UnsignedRejected=$true;SignedHandoff='Requires trusted signed candidate'} | Format-List
 
-    Stop-Exact $target
-    $rbTargetRoot = Join-Path $rollbackRoot 'install'
-    $rbTarget = Join-Path $rbTargetRoot $exeName
-    $rbData = Join-Path $rollbackRoot '.claude-gui-v2'
-    $rbStageRoot = Join-Path $rbData 'updates\6-4-5-test'
-    $rbStaged = Join-Path $rbStageRoot $stableExeName
-    [IO.Directory]::CreateDirectory($rbTargetRoot) | Out-Null
-    [IO.Directory]::CreateDirectory($rbStageRoot) | Out-Null
-    Copy-Item -LiteralPath $Executable -Destination $rbTarget
-    Copy-Item -LiteralPath $Executable -Destination $rbStaged
-    $rbHash = (Get-FileHash -LiteralPath $rbStaged -Algorithm SHA256).Hash
-    $env:CLAUDE_GUI_WORKSPACE = $rollbackRoot
-    $env:CLAUDE_GUI_ROOT = $rbTargetRoot
-    $env:CLAUDE_GUI_MUTEX_SCOPE = 'update-rollback-' + [guid]::NewGuid().ToString('N')
-    $env:CLAUDE_GUI_UPDATE_TEST_FAIL_NEW = '1'
-    $updater = Start-Process -FilePath $rbStaged -ArgumentList @('--apply-update',$rbStaged,$rbTarget,$rbHash) -WorkingDirectory $rollbackRoot -WindowStyle Hidden -PassThru
-    $rbResult = Wait-Until {
-        $path = Join-Path $rbData 'update-result.json'; if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json }
-    } { param($value) $null -ne $value -and $value.state -eq 'rolled-back' } 35 'audited update rollback'
-    if (-not $updater.WaitForExit(5000)) { throw 'Updater process did not exit after rollback result was written' }
-    if ($updater.ExitCode -ne 2) { throw "Rollback updater exit code was $($updater.ExitCode), expected 2" }
-    if ($rbResult.state -ne 'rolled-back' -or $rbResult.error -notmatch 'Injected startup') { throw 'Injected startup failure did not produce an audited rollback' }
-    if (-not (Test-Path -LiteralPath (Join-Path $rbTargetRoot $previousName))) { throw 'Rollback did not preserve previous EXE' }
-    $rbRuntime = Wait-Until {
-        $path = Join-Path $rbData 'runtime-state.json'; if (Test-Path -LiteralPath $path) { Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json }
-    } { param($value) $null -ne $value -and $value.state -eq 'running' } 25 'rolled-back Host'
-
-    $tokenLeaked = (Get-Content -LiteralPath (Join-Path $rbData 'update-result.json') -Raw -Encoding UTF8) -match 'stub-update-token'
-    if ($tokenLeaked) { throw 'Update audit leaked a Provider token' }
-    [pscustomobject]@{
-        UpdateHandoff='PASS';ControlledPath=$true;HashRechecked=$true;ActiveRunBlocked=$true;ActiveTerminalBlocked=$true;ActiveTerminalCommandBlocked=$true;OldHostPid=$oldPid;NewHostPid=$handoffPid
-        PreviousRetained=$true;InstalledHashVerified=$true;RollbackState=$rbResult.state;RollbackHostPid=$rbRuntime.pid
-        TokenLeaked=$false
-    } | Format-List
 }
 finally {
     if ($terminalCommandJob) { Stop-Job -Job $terminalCommandJob -ErrorAction SilentlyContinue; Remove-Job -Job $terminalCommandJob -Force -ErrorAction SilentlyContinue }
     Stop-Exact $target
-    if ($null -ne $rbTarget) { Stop-Exact $rbTarget }
     Remove-Item Env:CLAUDE_GUI_WORKSPACE,Env:CLAUDE_GUI_ROOT,Env:CLAUDE_GUI_CLAUDE_EXE,Env:CLAUDE_GUI_TEST_MODE,Env:CLAUDE_GUI_UPDATE_TEST_NO_UI,Env:CLAUDE_GUI_UPDATE_TEST_FAIL_NEW,Env:CLAUDE_GUI_MUTEX_SCOPE -ErrorAction SilentlyContinue
 }

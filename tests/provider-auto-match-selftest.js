@@ -31,7 +31,7 @@ async function main() {
     assert.equal(route, '/api/providers/probe');
     assert.equal(options.body.probeOnly, true);
     attempted.push(options.body.preset);
-    if (options.body.preset === 'siliconflow') throw new Error('HTTP 401');
+    if (['siliconflow','volcengine'].includes(options.body.preset)) throw new Error('HTTP 401');
     if (options.body.preset !== 'deepseek') throw new Error('unexpected provider order');
     return {
       preset:'deepseek', name:'DeepSeek', authStyle:'bearer',
@@ -41,7 +41,7 @@ async function main() {
     };
   };
   await app.autoConfigureProvider();
-  assert.deepEqual(attempted, ['siliconflow','deepseek']);
+  assert.deepEqual(attempted, ['siliconflow','volcengine','deepseek']);
   assert.equal(app.providerForm.preset, 'deepseek');
   assert.equal(app.providerForm.name, 'DeepSeek');
   assert.equal(app.providerForm.text.modelsText, 'deepseek-chat');

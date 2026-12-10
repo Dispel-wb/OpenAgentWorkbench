@@ -43,9 +43,10 @@ try {
     } | ConvertTo-Json -Depth 8
     Invoke-RestMethod -Method Post -Uri "$base/api/providers" -Headers $headers -ContentType 'application/json' -Body $provider | Out-Null
 
+    $sessionId = [guid]::NewGuid().ToString()
     $request = @{
         workspace=$testRoot;prompt=($chinesePrompt + ' Context evidence');attachments=@($attachment);allowedDirs=@($testRoot)
-        sessionId='evidence-session';claudeSessionId='evidence-session';resume=$false
+        sessionId=$sessionId;claudeSessionId=$sessionId;resume=$false
         providerId='evidence-offline';model='fixture-text';effort='high';permissionMode='readonly'
         allowedTools=@();disallowedTools=@()
     } | ConvertTo-Json -Depth 8

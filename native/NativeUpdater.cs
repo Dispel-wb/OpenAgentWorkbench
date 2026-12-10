@@ -4,21 +4,64 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Newtonsoft.Json.Linq;
 
 namespace ClaudeCodeWorkbench
 {
     internal static class NativeUpdater
     {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, IntPtr information, uint size);
+
+        private static void ReplaceLocked(string next, string target, string previous, string expectedHash)
+        {
+            // Rename by the validated handle, never resolve the source path again after validation.
+            using (var handle = CreateFile(next, 0x80010000, 1, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                using (var lockedStream = new FileStream(handle, FileAccess.Read))
+                {
+                string lockedHash;
+                using (var algorithm = SHA256.Create()) lockedHash = string.Concat(algorithm.ComputeHash(lockedStream).Select(value => value.ToString("X2")));
+                if (!string.Equals(lockedHash, expectedHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Copied update failed SHA-256 verification.");
+                lockedStream.Position = 0;
+                UpdateTrustPolicy.VerifyContent(next, handle.DangerousGetHandle());
+                if (File.Exists(target)) File.Copy(target, previous, true);
+                var name = System.Text.Encoding.Unicode.GetBytes(target);
+                var lengthOffset = IntPtr.Size == 8 ? 16 : 8;
+                var nameOffset = lengthOffset + 4;
+                // Windows also consumes a terminated DOS path while translating
+                // an absolute rename target; reserve its WCHAR terminator.
+                var size = Math.Max(IntPtr.Size == 8 ? 24 : 16, nameOffset + name.Length + 2);
+                var memory = Marshal.AllocHGlobal(size);
+                try
+                {
+                    for (var i = 0; i < size; i++) Marshal.WriteByte(memory, i, 0);
+                    Marshal.WriteInt32(memory, 0, 1); // ReplaceIfExists
+                    Marshal.WriteInt32(memory, lengthOffset, name.Length);
+                    Marshal.Copy(name, 0, IntPtr.Add(memory, nameOffset), name.Length);
+                    if (!SetFileInformationByHandle(handle, 3, memory, (uint)size)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                }
+                finally { Marshal.FreeHGlobal(memory); }
+                }
+            }
+        }
         public static int Apply(string stagedPath, string targetPath, string expectedSha256, bool launch, int parentPid = 0)
         {
             string previous = null;
+            string validatedTargetHash = null;
             var replaced = false;
             try
             {
                 stagedPath = Path.GetFullPath(stagedPath ?? "");
                 targetPath = Path.GetFullPath(targetPath ?? "");
                 if (!File.Exists(stagedPath)) throw new FileNotFoundException("Staged update does not exist", stagedPath);
+                UpdateTrustPolicy.Validate(stagedPath, targetPath, expectedSha256);
+                validatedTargetHash = Sha256(targetPath);
                 if (string.Equals(stagedPath, targetPath, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Staged and target paths must be different.");
                 if (!string.Equals(Path.GetExtension(stagedPath), ".exe", StringComparison.OrdinalIgnoreCase) || !string.Equals(Path.GetExtension(targetPath), ".exe", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Updater accepts EXE files only.");
@@ -29,12 +72,14 @@ namespace ClaudeCodeWorkbench
                 NativeHostWatchdog.SignalStop();
                 QuiesceTargetProcesses(targetPath, parentPid, TimeSpan.FromSeconds(8));
                 Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
-                var next = targetPath + ".next";
-                File.Copy(stagedPath, next, true);
-                if (!string.Equals(Sha256(next), actualHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Copied update failed SHA-256 verification.");
+                var next = targetPath + "." + Guid.NewGuid().ToString("N") + ".next";
+                using (var source = new FileStream(stagedPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    UpdateTrustPolicy.Validate(stagedPath, targetPath, expectedSha256);
+                    using (var destination = new FileStream(next, FileMode.Create, FileAccess.Write, FileShare.None)) source.CopyTo(destination);
+                }
                 previous = Path.Combine(Path.GetDirectoryName(targetPath), Path.GetFileNameWithoutExtension(targetPath) + ".previous.exe");
-                if (File.Exists(targetPath)) File.Replace(next, targetPath, previous, true);
-                else File.Move(next, targetPath);
+                ReplaceLocked(next, targetPath, previous, actualHash);
                 replaced = true;
                 if (!string.Equals(Sha256(targetPath), actualHash, StringComparison.OrdinalIgnoreCase)) throw new IOException("Installed update failed SHA-256 verification.");
                 if (launch)
@@ -65,7 +110,7 @@ namespace ClaudeCodeWorkbench
                 {
                     try { TerminateExactProcesses(targetPath); RestorePrevious(previous, targetPath); } catch { }
                 }
-                if (launch && !string.IsNullOrWhiteSpace(targetPath) && File.Exists(targetPath) && !HasExactProcess(targetPath))
+                if (validatedTargetHash != null && launch && !string.IsNullOrWhiteSpace(targetPath) && File.Exists(targetPath) && string.Equals(SafeHash(targetPath), validatedTargetHash, StringComparison.OrdinalIgnoreCase) && !HasExactProcess(targetPath))
                 {
                     recovered = LaunchAndVerifyHost(targetPath, SafeHash(targetPath), false, out recoveryError);
                     if (recovered) LaunchUi(targetPath);

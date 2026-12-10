@@ -1,4 +1,4 @@
-# Build outputs
+﻿# Build outputs
 build/*
 !build/dependencies.lock.json
 dist/
@@ -9,9 +9,12 @@ release/
 
 # Local dependencies and caches
 .venv/
+.locale-tools/
+.locale-tools-js/
 .packages/
 .worker-runtimes/
 frontend-build/
+work/
 node_modules/
 __pycache__/
 *.pyc
@@ -29,7 +32,10 @@ runtime-state.json
 .env.*
 
 # Local-only artwork and generated captures
-static/assets/
+static/assets/*
+!static/assets/open-agent-logo.png
+!static/assets/open-agent-app.png
+!static/assets/open-agent.ico
 tests/*.png
 tests/*.jpg
 tests/*.jpeg
@@ -43,3 +49,9 @@ tests/*.ico
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+.locale-model/
+
+# Speech models are installed separately, not included in the source distribution.
+runtimes/speech/models/
+runtimes/speech/node.exe

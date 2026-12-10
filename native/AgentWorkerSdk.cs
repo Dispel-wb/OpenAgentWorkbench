@@ -24,6 +24,11 @@ namespace ClaudeCodeWorkbench
 
         internal static JObject Capabilities(string harness)
         {
+            if (AcpWorkerCatalog.Contains(harness)) return new JObject {
+                ["contractId"] = ContractId, ["eventProtocol"] = Protocol, ["transport"] = "acp-json-rpc",
+                ["resume"] = "negotiated-load-session", ["liveSteering"] = false, ["workbenchInteractiveApproval"] = false,
+                ["workbenchToolFilter"] = false, ["processTreeCancellation"] = true,
+                ["authentication"] = "native-cli-account", ["supportedPermissionModes"] = new JArray("agent", "full") };
             var claude = harness == "claude"; var codex = harness == "codex"; var dsh = harness == "dsh"; var pi = harness == "pi";
             return new JObject {
                 ["contractId"] = ContractId, ["eventProtocol"] = Protocol, ["requiresClaudeCli"] = claude,
@@ -38,11 +43,29 @@ namespace ClaudeCodeWorkbench
         internal static AgentWorkerLaunch Resolve(JObject request, string runDirectory)
         {
             var requested = SelectedHarness(request);
+            if (AcpWorkerCatalog.Contains(requested)) return AcpWorkerCatalog.Resolve(requested, request, runDirectory);
             if (requested == "claude")
             {
                 var executable = NativeWorkerHandle.FindClaudeExecutable();
                 if (executable.Length == 0) throw new FileNotFoundException("未找到 Claude Code。请安装或选择 claude.exe，也可以把 Agent Worker 切换为 Codex。");
-                return new AgentWorkerLaunch { Harness = "claude", Executable = executable, Arguments = NativeWorkerHandle.BuildClaudeArguments(request) };
+                var runtime = NativeWorkerHandle.ClaudeRuntimeDiagnostics(true);
+                var version = ((string)runtime["version"] ?? "").Split(' ').FirstOrDefault() ?? "";
+                if (!((bool?)runtime["probeOk"] ?? false)) throw new InvalidOperationException("Claude Code 版本探测失败：" + ((string)runtime["probeError"] ?? ""));
+                if (!new[] { "1.0.128", "2.0.77", "2.1.304" }.Contains(version))
+                {
+                    var help = AcpWorkerCatalog.Probe(executable, "--help");
+                    if (!new[] { "--bare", "--input-format", "--output-format", "--permission-mode", "--include-partial-messages", "--include-hook-events", "--forward-subagent-text", "--replay-user-messages", "--autocompact", "--max-turns", "--effort", "--permission-prompt-tool", "--append-system-prompt-file" }.All(help.Contains))
+                        throw new InvalidOperationException("Claude Code " + version + " 未声明所需隔离与 JSONL 参数；保留旧版适配，当前版本未启动。");
+                }
+                request["claudeCliVersion"] = version;
+                var claudeArguments = NativeWorkerHandle.BuildClaudeArguments(request);
+                if (executable.EndsWith(".js", StringComparison.OrdinalIgnoreCase))
+                {
+                    var node = FindNodeExecutable();
+                    if (node.Length == 0) throw new FileNotFoundException("Claude Code JS 入口需要 Node.js。");
+                    claudeArguments.Insert(0, executable); executable = node;
+                }
+                return new AgentWorkerLaunch { Harness = "claude", Executable = executable, Arguments = claudeArguments };
             }
             if (requested == "codex")
             {
@@ -50,11 +73,19 @@ namespace ClaudeCodeWorkbench
                     throw new InvalidOperationException("Codex exec 核心尚未接入工作台的交互审批和工具白名单，请选择只读或工作区权限；不会忽略这些限制执行。");
                 var executable = FindCodexExecutable();
                 if (executable.Length == 0) throw new FileNotFoundException("未找到 Codex CLI。请安装 codex.exe，或切换到其他 Agent Worker。");
+                var cliVersion = CliVersion(executable);
+                if (!new[] { "0.152.1", "0.163.0" }.Contains(cliVersion))
+                {
+                    var help = AcpWorkerCatalog.Probe(executable, "exec", "--help");
+                    var rootHelp = AcpWorkerCatalog.Probe(executable, "--help");
+                    if (!new[] { "--json", "--sandbox", "--skip-git-repo-check" }.All(help.Contains) || !rootHelp.Contains("--ask-for-approval"))
+                        throw new InvalidOperationException("Codex CLI " + cliVersion + " 未声明所需 JSONL 与权限参数；当前版本未启动。");
+                }
                 var configPath = Path.Combine(runDirectory, "agent-worker-bridge.json");
                 JsonUtil.WriteAtomic(configPath, new JObject
                 {
                     ["schemaVersion"] = 1, ["harness"] = "codex", ["protocol"] = Protocol,
-                    ["executable"] = executable, ["workspace"] = request["workspace"], ["model"] = request["workerModel"],
+                    ["executable"] = executable, ["cliVersion"] = cliVersion, ["workspace"] = request["workspace"], ["model"] = request["workerModel"],
                     ["permissionMode"] = request["permissionMode"], ["sessionId"] = request["sessionId"],
                     ["addDirs"] = request["addDirs"]?.DeepClone() ?? new JArray(),
                     ["statePath"] = SessionStatePath("codex", (string)request["sessionId"] ?? "")
@@ -69,8 +100,9 @@ namespace ClaudeCodeWorkbench
             if (requested == "dsh")
             {
                 var entry = FindDshEntry(); var node = FindNodeExecutable();
-                var runtime = DshDiagnostics(entry, node, false);
+                var runtime = DshDiagnostics(entry, node, true);
                 if (!((bool)runtime["available"])) throw new InvalidOperationException((string)runtime["probeError"] ?? "未找到 DSHarness CLI 核心或 Node.js。");
+                request["dshCliVersion"] = runtime["version"];
                 var permission = ((string)request["permissionMode"] ?? "readonly").ToLowerInvariant();
                 if (permission == "manual" || permission == "scoped") throw new InvalidOperationException("DSHarness SDK 尚未提供交互审批或工具白名单接口，请使用只读、工作区写入或完整权限模式。");
                 var configPath = Path.Combine(runDirectory, "agent-worker-bridge.json");
@@ -83,6 +115,7 @@ namespace ClaudeCodeWorkbench
                 {
                     ["schemaVersion"] = 1, ["harness"] = "dsh", ["protocol"] = Protocol,
                     ["executable"] = node, ["entry"] = entry, ["profile"] = "sdk", ["patchPath"] = patchPath,
+                    ["cliVersion"] = runtime["version"],
                     ["workspace"] = request["workspace"], ["model"] = request["model"],
                     ["permissionMode"] = permission, ["sessionId"] = request["sessionId"],
                     ["home"] = Path.Combine(WorkspaceLayout.HarnessRoot("dsh"), "home"), ["maxTurns"] = request["maxTurns"]
@@ -148,6 +181,14 @@ namespace ClaudeCodeWorkbench
         internal static string CompatibilityError(JObject request)
         {
             var harness = SelectedHarness(request);
+            if (AcpWorkerCatalog.Contains(harness))
+            {
+                if (!PermissionModeContract.IsFullAccess((string)request["permissionMode"]) ||
+                    (request["allowedTools"] as JArray)?.Count > 0 || (request["disallowedTools"] as JArray)?.Count > 0)
+                    return harness + " ACP 适配器目前仅支持明确的 Agent/完整权限模式；未接入已验证的细化沙箱与工作台审批，不会忽略限制。";
+                if ((request["attachments"] as JArray)?.Count > 0) return harness + " ACP 适配器当前仅支持文字；请移除附件。";
+                return "";
+            }
             if (harness == "pi")
             {
                 var piMode = ((string)request["permissionMode"] ?? "agent").Trim().ToLowerInvariant();
@@ -164,20 +205,29 @@ namespace ClaudeCodeWorkbench
             return "";
         }
 
-        internal static JObject Diagnostics(bool probe, JObject request = null)
+        internal static JObject Diagnostics(bool probe, JObject request = null, bool selectedOnly = false)
         {
-            var claude = NativeWorkerHandle.ClaudeRuntimeDiagnostics(probe);
+            var target = SelectedHarness(request);
+            if (probe && selectedOnly)
+            {
+                var executable = target == "claude" ? NativeWorkerHandle.FindClaudeExecutable() : target == "codex" ? FindCodexExecutable() : "";
+                if (executable.Length > 0) try { AcpWorkerCatalog.Probe(executable, "--version"); AcpWorkerCatalog.Probe(executable, "--help"); if (target == "codex") AcpWorkerCatalog.Probe(executable, "exec", "--help"); } catch { }
+            }
+            var claude = NativeWorkerHandle.ClaudeRuntimeDiagnostics(probe && (!selectedOnly || target == "claude"));
             var codexPath = FindCodexExecutable();
-            var codex = ProbeExecutable("codex", codexPath, probe);
-            var dshEntry = FindDshEntry(); var node = FindNodeExecutable();
-            var dsh = DshDiagnostics(dshEntry, node, probe);
-            var pi = PiDiagnostics(probe);
+            var codex = ProbeExecutable("codex", codexPath, probe && (!selectedOnly || target == "codex"));
+            var node = FindNodeExecutable(); JObject dsh;
+            try { dsh = DshDiagnostics(FindDshEntry(), node, probe && (!selectedOnly || target == "dsh")); }
+            catch(Exception error) { dsh = new JObject { ["available"] = false, ["diagnosticCode"] = "dsh_cache_integrity_failed", ["probeError"] = "桌面 DSH 核心来源或缓存校验失败：" + Limit(error.Message,1000) }; }
+            var pi = PiDiagnostics(probe && (!selectedOnly || target == "pi"));
             var configured = ConfiguredHarness();
             var selected = SelectedHarness(request);
+            var acp = new JArray(AcpWorkerCatalog.Ids.Select(id => AcpWorkerCatalog.Diagnostics(id, probe && (!selectedOnly || target == id))));
             var available = selected == "claude" ? ((bool?)claude["available"] ?? false)
                 : selected == "codex" ? ((bool?)codex["available"] ?? false)
                 : selected == "dsh" ? ((bool?)dsh["available"] ?? false)
                 : selected == "pi" ? ((bool?)pi["available"] ?? false)
+                : AcpWorkerCatalog.Contains(selected) ? acp.OfType<JObject>().Any(item => (string)item["id"] == selected && ((bool?)item["available"] ?? false))
                 : selected.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)
                     ? CustomWorkers().OfType<JObject>().Any(item => string.Equals("custom:" + (string)item["id"], selected, StringComparison.OrdinalIgnoreCase) && IsExistingExecutable((string)item["executable"]))
                     : false;
@@ -185,7 +235,7 @@ namespace ClaudeCodeWorkbench
             {
                 ["schemaVersion"] = 1, ["protocol"] = Protocol, ["configured"] = configured, ["selected"] = selected,
                 ["capabilities"] = Capabilities(selected),
-                ["available"] = available, ["claude"] = claude, ["codex"] = codex, ["dsh"] = dsh, ["pi"] = pi,
+                ["available"] = available, ["claude"] = claude, ["codex"] = codex, ["dsh"] = dsh, ["pi"] = pi, ["acp"] = acp,
                 ["custom"] = new JArray(CustomWorkers().OfType<JObject>().Select(item => new JObject
                 {
                     ["id"] = item["id"], ["name"] = item["name"] ?? item["id"], ["protocol"] = item["protocol"],
@@ -213,27 +263,49 @@ namespace ClaudeCodeWorkbench
 
         private static JObject DshDiagnostics(string entry, string node, bool probe)
         {
-            var result = new JObject { ["available"] = false, ["path"] = entry, ["node"] = node, ["profile"] = "sdk", ["testedVersion"] = "0.1.2-alpha.5" };
-            if (entry.Length == 0 || node.Length == 0) { result["probeError"] = "未找到 DSHarness CLI 或 Node.js，请安装配套运行时或设置入口路径。"; return result; }
+            var result = new JObject { ["available"] = false, ["path"] = entry, ["node"] = node, ["profile"] = "sdk", ["testedVersions"] = new JArray("0.1.2-alpha.5", "0.2.1-rc.2") };
+            var missing = new JArray(); if(entry.Length == 0)missing.Add("dsh_cli_entry"); if(node.Length == 0)missing.Add("node_executable");
+            result["missingComponents"] = missing;
+            if (missing.Count > 0) { result["diagnosticCode"] = entry.Length == 0 ? "dsh_cli_missing" : "node_missing"; result["probeError"] = "缺少：" + string.Join("、",missing.Values<string>().Select(value => value == "dsh_cli_entry" ? "DSHarness CLI 入口（设置 dshEntry）" : "Node.js 可执行程序（设置 nodeExecutable）")); return result; }
             try
             {
                 var manifest = JsonUtil.Read(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(entry), "..", "package.json")), new JObject()) as JObject;
                 result["version"] = manifest?["version"];
-                if ((string)manifest?["name"] != "@deepseek-ai/dsh" || manifest?["dependencies"]?["@deepseek-ai/dsh-sdk-app"] == null)
-                { result["probeError"] = "此入口不是带 SDK profile 的 DSHarness CLI；已验证版本为 0.1.2-alpha.5，旧版 latest 不适用。"; return result; }
+                if ((string)manifest?["name"] != "@deepseek-ai/dsh")
+                { result["diagnosticCode"] = "dsh_package_invalid"; result["probeError"] = "CLI 入口旁的 package.json 不属于 @deepseek-ai/dsh；请选 lib/bin.js 入口。"; return result; }
+                if(manifest?["dependencies"]?["@deepseek-ai/dsh-sdk-app"] == null)
+                { result["diagnosticCode"] = "dsh_sdk_capability_missing"; result["missingCapabilities"] = new JArray("@deepseek-ai/dsh-sdk-app", "--profile sdk"); result["probeError"] = "已找到 DSH CLI，但此包未声明 SDK 应用依赖 @deepseek-ai/dsh-sdk-app，不能使用 --profile sdk。"; return result; }
+                if(!new[] { "0.1.2-alpha.5", "0.2.1-rc.2" }.Contains((string)manifest?["version"]))
+                { result["diagnosticCode"] = "dsh_version_profile_unverified"; result["requiredCapabilities"] = new JArray("--profile sdk", "--patch", "deepseek-harness-sdk-runtime handshake", "permission-mode mapping", "provider endpoint mapping"); result["probeError"] = "检测到 DSH " + ((string)manifest?["version"] ?? "未知版本") + "，该版本的 SDK 握手、权限和 Provider 地址映射尚未逐版验证；不能由 0.2.1-rc.2 推断 0.2.0-rc.2 兼容。已验证版本：0.1.2-alpha.5、0.2.1-rc.2。"; return result; }
                 result["available"] = true;
-                result["versionVerified"] = (string)manifest["version"] == "0.1.2-alpha.5";
+                result["versionVerified"] = true;
                 if (probe)
                 {
                     var nodeProbe = ProbeExecutable("node", node, true);
                     Version version;
                     var ok = ((bool?)nodeProbe["probeOk"] ?? false) && Version.TryParse(((string)nodeProbe["version"] ?? "").TrimStart('v'), out version) && version >= new Version(22, 19, 0);
                     result["nodeVersion"] = nodeProbe["version"]; result["probeOk"] = ok; result["available"] = ok;
-                    if (!ok) result["probeError"] = "DSHarness 需要可运行的 Node.js 22.19 或更新版本。";
+                    result["diagnosticCode"] = ok ? "ready" : ((bool?)nodeProbe["probeOk"] == true ? "node_version_unsupported" : "node_probe_failed");
+                    if (!ok) result["probeError"] = "DSHarness 需要可运行的 Node.js 22.19 或更新版本；检测值：" + ((string)nodeProbe["version"] ?? "探测失败") + "。";
                 }
             }
             catch (Exception error) { result["available"] = false; result["probeError"] = Limit(error.Message, 1000); }
             return result;
+        }
+
+        private static string CliVersion(string executable)
+        {
+            var info = new ProcessStartInfo(executable, "--version") { UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true };
+            using (var process = Process.Start(info))
+            {
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(8000)) { try { process.Kill(); } catch { } throw new InvalidOperationException("CLI 版本探测超时。"); }
+                System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { stdout, stderr }, 1500);
+                if (process.ExitCode != 0) throw new InvalidOperationException("CLI 版本探测失败：" + Limit(stderr.Result, 300));
+                return ((stdout.Result ?? "").Trim().Split(' ').LastOrDefault() ?? "").Trim();
+            }
         }
 
         internal static void ApplyProviderEnvironment(ProcessStartInfo startInfo, JObject request, string harness)
@@ -249,7 +321,10 @@ namespace ClaudeCodeWorkbench
             }
             if (harness == "dsh")
             {
-                if ((string)provider["protocol"] == "anthropic")
+                var latest = (string)request["dshCliVersion"] == "0.2.1-rc.2";
+                if (latest && (string)provider["protocol"] == "openai")
+                    baseUrl = ((string)provider["baseUrl"] ?? "").Trim().TrimEnd('/');
+                else if (!latest && (string)provider["protocol"] == "anthropic")
                 {
                     if (baseUrl == "https://api.deepseek.com/anthropic") baseUrl = "https://api.deepseek.com";
                     else throw new InvalidOperationException("DSHarness 当前使用 DeepSeek Chat Completions 适配器，不能把 Anthropic Messages 地址当作相同协议。请配置兼容文字接口。");
@@ -270,7 +345,9 @@ namespace ClaudeCodeWorkbench
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") };
             foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
                 if (!string.IsNullOrWhiteSpace(directory)) candidates.Add(Path.Combine(directory.Trim().Trim('"'), "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"));
-            return candidates.Select(SafeFullPath).FirstOrDefault(IsExistingExecutable) ?? "";
+            var entry = candidates.Select(SafeFullPath).FirstOrDefault(IsExistingExecutable) ?? "";
+            if (entry.Length > 0) DesktopAsar.ValidateSelectedEntry(entry, (string)Settings()["dshDesktopArchive"]);
+            return entry;
         }
 
         internal static string FindPiEntry()
@@ -303,21 +380,26 @@ namespace ClaudeCodeWorkbench
         private static JObject PiDiagnostics(bool probe)
         {
             var entry = FindPiEntry(); var node = FindNodeExecutable();
-            var result = new JObject { ["available"] = false, ["path"] = entry, ["node"] = node, ["testedVersion"] = "1.0.1" };
+            var result = new JObject { ["available"] = false, ["path"] = entry, ["node"] = node, ["testedVersions"] = new JArray("0.99.2", "1.0.1", "1.3.0") };
             try
             {
-                if (entry.Length == 0 || node.Length == 0) throw new InvalidOperationException("未找到 Pi 运行时或 Node.js，请设置 Pi CLI 入口路径。");
+                var missing = new JArray(); if(entry.Length == 0)missing.Add("pi_cli_entry"); if(node.Length == 0)missing.Add("node_executable"); result["missingComponents"] = missing;
+                if (missing.Count > 0) { result["diagnosticCode"] = entry.Length == 0 ? "pi_cli_missing" : "node_missing"; throw new InvalidOperationException("缺少：" + string.Join("、",missing.Values<string>().Select(value => value == "pi_cli_entry" ? "Pi CLI 入口（设置 piEntry）" : "Node.js 可执行程序（设置 nodeExecutable）"))); }
                 var manifest = JsonUtil.Read(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(entry), "..", "..", "package.json")), new JObject()) as JObject;
                 result["version"] = manifest?["version"];
-                if ((string)manifest?["name"] != "@earendil-works/pi-coding-agent" || (string)manifest?["version"] != "1.0.1")
-                    throw new InvalidOperationException("Pi 适配器要求已验证的 @earendil-works/pi-coding-agent 1.0.1（agent_settled 协议与已修复依赖）。");
+                var packageVersion = (string)manifest?["version"] ?? "";
+                if ((string)manifest?["name"] != "@earendil-works/pi-coding-agent") { result["diagnosticCode"] = "pi_package_invalid"; throw new InvalidOperationException("Pi 入口旁的 package.json 不属于 @earendil-works/pi-coding-agent；请选 dist/bundle/cli.js。"); }
+                if(!new[] { "0.99.2", "1.0.1", "1.3.0" }.Contains(packageVersion)) { result["diagnosticCode"] = "pi_version_profile_unverified"; throw new InvalidOperationException("检测到 Pi " + packageVersion + "；该版本的 JSON RPC 与工作区权限策略未逐版验证。已验证：0.99.2、1.0.1、1.3.0。"); }
+                try { result["policyPath"] = FindPiPolicy(entry); } catch(Exception error) { result["diagnosticCode"] = "pi_policy_missing"; throw new InvalidOperationException("Pi CLI 已找到，但工作区权限策略扩展缺失：" + error.Message); }
+                result["versionVerified"] = true;
                 result["available"] = true;
                 if (probe)
                 {
                     var nodeProbe = ProbeExecutable("node", node, true); Version version;
                     var ok = ((bool?)nodeProbe["probeOk"] ?? false) && Version.TryParse(((string)nodeProbe["version"] ?? "").TrimStart('v'), out version) && version >= new Version(22, 19, 0);
                     result["nodeVersion"] = nodeProbe["version"]; result["probeOk"] = ok;
-                    if (!ok) throw new InvalidOperationException("Pi 需要 Node.js 22.19 或更新版本。");
+                    result["diagnosticCode"] = ok ? "ready" : ((bool?)nodeProbe["probeOk"] == true ? "node_version_unsupported" : "node_probe_failed");
+                    if (!ok) throw new InvalidOperationException("Pi 需要 Node.js 22.19 或更新版本；检测值：" + ((string)nodeProbe["version"] ?? "探测失败") + "。");
                 }
             }
             catch (Exception error) { result["available"] = false; result["probeError"] = Limit(error.Message, 1000); }
@@ -344,13 +426,7 @@ namespace ClaudeCodeWorkbench
             if (!probe || !((bool)result["available"])) return result;
             try
             {
-                var info = new ProcessStartInfo(path, "--version") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                using (var process = Process.Start(info))
-                {
-                    var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
-                    if (!process.WaitForExit(8000)) { try { process.Kill(); } catch { } result["probeOk"] = false; result["probeError"] = "版本探测超时"; }
-                    else { System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { output, error }, 1500); result["probeOk"] = process.ExitCode == 0; result["version"] = Limit(output.Result, 300).Trim(); result["probeError"] = Limit(error.Result, 1000).Trim(); }
-                }
+                result["version"] = Limit(AcpWorkerCatalog.Probe(path, "--version").Trim(), 300); result["probeOk"] = true; result["probeError"] = "";
             }
             catch (Exception error) { result["probeOk"] = false; result["probeError"] = Limit(error.Message, 1000); }
             return result;

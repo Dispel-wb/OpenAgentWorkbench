@@ -11,12 +11,12 @@ global.Vue = {
 global.window = { addEventListener() {}, removeEventListener() {}, getSelection() { return null; } };
 global.document = { querySelector() { return null; }, createElement() { return {}; } };
 global.crypto = { randomUUID() { return '00000000-0000-4000-8000-000000000000'; } };
-for(const name of ['ui-store','provider-catalog','document-ui','workflow-ui'])
+for(const name of ['ui-store','provider-catalog','document-ui','workflow-ui','collaboration-voice','responsive-layout'])
   vm.runInThisContext(fs.readFileSync(path.resolve(__dirname,'..','static','modules',name+'.js'),'utf8'),{filename:name+'.js'});
 vm.runInThisContext(fs.readFileSync(path.resolve(__dirname, '..', 'static', 'app.js'), 'utf8'), { filename: 'app.js' });
 if (!definition) throw new Error('Vue application contract not captured');
 
-const app = { ...Object.assign({},...definition.mixins.map(m=>m.data()),...definition.mixins.map(m=>m.methods)),...definition.data(), ...definition.methods };
+const app = { ...Object.assign({},...definition.mixins.map(m=>m.data()),...definition.mixins.map(m=>m.methods)),...definition.data(), ...definition.methods, $refs:{} };
 const ok = data => ({ ok: true, status: 200, async json() { return data; } });
 
 async function main() {

@@ -13,13 +13,13 @@
 | DSHarness CLI | `node …/dsh/lib/bin.js --profile sdk` 的 JSON-RPC | 工作台 Provider 的兼容文字接口、密钥和模型；通过子进程环境传递 |
 | Pi Coding Agent | `node …/pi-coding-agent/dist/bundle/cli.js --mode rpc` | 工作台文字 Provider；OpenAI / Anthropic 原生协议 |
 
-Pi 必须显式选择，固定适配 **1.0.1**。支持中文流式、多轮与跨进程续接、原生工具事件和停止清理；只读/规划禁用全部工具，完整权限无沙箱，其他权限模式和附件暂不支持。安装、协议、鉴权及验证细节见 [Pi 接入说明](PI_AGENT.md)。
+Pi 必须显式选择，逐版适配 **0.99.2、1.0.1、1.3.0**。支持中文流式、多轮与跨进程续接、原生工具事件和停止清理；只读/规划禁用全部工具，完整权限无沙箱，其他权限模式和附件暂不支持。安装、协议、鉴权及验证细节见 [Pi 接入说明](PI_AGENT.md)。完整版本矩阵及逐版参数见 [CLI 逐版适配记录](CLI_VERSION_COMPATIBILITY.md)。
 
 Codex 自动查找设置中的路径、`CLAUDE_GUI_CODEX_EXE`、PATH、桌面安装的版本化 bin 目录。不需要安装 Claude Code。导入的 Chat Completions 接口不会被直接当作 Codex Responses 接口。
 
-本轮真实测试的 Codex CLI 为 0.152.1。已信任的项目说明和启用的工作区记忆会作为带明确标签的用户上下文交给 Codex/DSHarness；不是伪装成核心 system prompt，也不会改变其权限策略。共享库中已启用且与本轮请求匹配的 Skill，会向 Claude/Codex/DSHarness/Pi 注入限量正文（最多 4 项、每项 6000 字符、总计 16000 字符）；Claude 用户与项目 Skill 只交给 Claude。其余 Skill 仅显示元数据，不预载正文。工具、脚本与权限仍由所选核心决定；工作台的 Claude 专用 MCP/Agent 配置不会自动注入其他核心。
+本轮真实测试的 Codex CLI 为 0.152.1 和 0.163.0。已信任的项目说明和启用的工作区记忆会作为带明确标签的用户上下文交给 Codex/DSHarness；不是伪装成核心 system prompt，也不会改变其权限策略。共享库中已启用且与本轮请求匹配的 Skill，会向 Claude/Codex/DSHarness/Pi 注入限量正文（最多 4 项、每项 6000 字符、总计 16000 字符）；Claude 用户与项目 Skill 只交给 Claude。其余 Skill 仅显示元数据，不预载正文。工具、脚本与权限仍由所选核心决定；工作台的 Claude 专用 MCP/Agent 配置不会自动注入其他核心。
 
-DSHarness 使用官方 `@deepseek-ai/dsh`，当前验证版本 **0.1.2-alpha.5**。验证时 npm latest 的 0.1.1-rc.2 没有 SDK profile，不能用于此适配器。需要 Node.js >= 22.19。
+DSHarness 使用官方 `@deepseek-ai/dsh`，逐版接入 **0.1.2-alpha.5** 和 **0.2.1-rc.2**；后者改用 Messages 接口，已验证中文双轮和 `read` 工具。旧的 0.1.1-rc.2 没有 SDK profile，不能用于此适配器。需要 Node.js >= 22.19。
 
 ```powershell
 .\install_dsh_runtime.ps1 -InstallRoot 'C:\Apps\OpenAgentWorkbench'

@@ -1,15 +1,41 @@
 # Changelog
 
+## 1.0.3 — Source and Store submission candidate, 2026-12-10
+
+- Hide the tray icon of isolated test Hosts so they cannot be confused with a normal background instance; retain the normal tray and record explicit tray/update exit origins.
+- Include the current conversation provenance, Skill/thinking controls, flat disclosures, responsive preview, three-layer branding, voice/collaboration interfaces and persistent image gallery work.
+- Separate frequent soak liveness checks from per-cycle SQLite audits and preserve failure diagnostics. A 72-hour soak is not a prerequisite for this source update; interrupted runs are not certification evidence.
+- Complete 13 targeted checks, exit-path comparisons and update trust checks for the local candidate. Prepare unsigned Store MSIX 1.0.3.0 without claiming signing, clean-environment certification or formal stable-release approval.
+- Allow an explicit MakeAppx path for packaging without a system-wide SDK installation.
+
+## 1.0.2 — Store submission candidate, 2026-11-25
+
+- Package the current source, including drawing navigation, persistent gallery and provider-name filters, under Store package version 1.0.2.0.
+- Use the previously assigned Partner Center identity and verify the unsigned MSIX payload, four visual assets, language declarations and desktop capabilities.
+- Candidate startup, gallery and package checks are recorded locally. Microsoft certification and the reviewed stable-release evidence remain pending.
+
+## 1.0.1 — Candidate, not released
+
+- Repair conversation deletion/archive visibility, managed workspace cleanup, persistent overflow queue and rapid/restarted continuation handling.
+- Add native ZIP export/import, local folder selection, safe data-root fallback and trust reset on imported extensions.
+- Require signed content and trusted publisher verification on all updater channels; unsigned portable candidates cannot be installed by the automatic updater.
+- Add capability-driven ACP adapters for Gemini, Qwen, OpenCode, Kimi, Grok and TRAE; real-account and major-version coverage remains explicitly incomplete.
+- Repair final-answer grouping, variant persistence, internal-message provenance, output-limit continuation loops, file links and docked code/preview surfaces.
+- Reduce startup database work, add phase timings, hide verified unsent initializer records and use a fixed privacy-safe empty startup frame.
+- Harden tray/window restoration, terminal module-path handling and Git apply identity/hook behavior.
+- Stable promotion is blocked until the exact final artifact has the six reviewed readiness reports and exact-commit CI. See docs/CERTIFICATION_STATUS_1.0.0.md; prior test results do not certify this candidate.
+
+
 ## 1.0.0 — 2026-10-03
 
 - Added a Microsoft Store MSIX build path with full-trust desktop and startup-task declarations. Store mode disables portable self-install, Run-key registration, and in-place EXE replacement so Microsoft can own installation and updates.
 - Added GitHub artifact attestations and Sigstore keyless bundles for the portable EXE. These prove build origin and integrity but are explicitly not represented as Windows Authenticode trust.
-- Recorded the SignPath Foundation rejection accurately and retained its candidate workflow only for a possible future reapplication after the project has stronger public reputation signals.
+- Added a candidate signing workflow. Current service/issuer status is governed by CODE_SIGNING_POLICY.md; workflow templates do not establish an application outcome or Authenticode trust.
 - Updated four DSHarness transitive dependency overrides after new npm advisories for the MCP SDK, compression, proxy address parsing, and Sharp; the production dependency audit returns zero known vulnerabilities and all DSH transport tests still pass.
 - Updated the optional Pi runtime to 1.0.1, preserving the verified `agent_settled` RPC contract while removing known high-severity transitive dependency alerts.
 - Added live-region and disclosure semantics for screen readers, a two-reader manual certification checklist, and an external security-review scope. These improvements require certification evidence tied to the new EXE hash.
 - Made the clean-Windows matrix compatible with both Windows PowerShell 5.1 and PowerShell 7 when exercising Unicode paths.
-- Completed the frozen four-kernel 72-hour validation: 259,211 active seconds, 831 successful cycles each for Claude, Codex, DSHarness and Pi, zero failures, zero suspension gaps, and matching hashes for every frozen input at completion.
+- Historical long-load notes do not certify current candidates. No past duration is promoted without its matching raw evidence and artifact digest; current requirements and reviewed status are tracked separately.
 - Promoted the Open Source edition and public documentation from Preview to v1.0.0. The Windows executable remains unsigned; clean-machine and third-party cloud-provider coverage remain documented limitations.
 
 - Added an independently implemented native C# shell presentation contract, a visible command-search entry and host-driven navigation/content/work-panel sizing. Documented PI-Desktop as public design research only; no PI-Desktop code, components, styles or assets are included or linked.

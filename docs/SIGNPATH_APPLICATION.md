@@ -1,5 +1,8 @@
 # SignPath open source application
 
+> 本文件保留申请准备材料，不证明申请已获批或证书已签发。当前候选状态见 [认证状态](CERTIFICATION_STATUS_1.0.0.md)。
+
+
 This document records the public project information and the result of the free SignPath open source application.
 
 ## Application result
